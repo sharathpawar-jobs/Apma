@@ -78,3 +78,8 @@ workspaces/
 # === Generated directory dumps (not source) ===
 project-files.txt
 project-structure.txt
+
+# === Claude Code local session state (machine-specific, can log approved
+# commands verbatim - including any secrets typed into them) ===
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
