@@ -1,0 +1,80 @@
+# === Java / Maven ===
+target/
+*.class
+*.jar
+*.war
+*.ear
+*.log
+.mvn/wrapper/maven-wrapper.jar
+
+# === Spring Boot ===
+application-local.yml
+application-secrets.yml
+
+# === Node.js ===
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+.vite/
+
+# === IDE ===
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+*.swp
+*.swo
+*~
+.project
+.classpath
+.settings/
+
+# === OS ===
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# === Terraform ===
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+.terraform.lock.hcl
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# === Docker ===
+docker-compose.override.yml
+
+# === Environment ===
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# === Coverage / Test ===
+coverage/
+*.lcov
+htmlcov/
+.nyc_output/
+jacoco/
+
+# === Misc ===
+*.bak
+*.tmp
+logs/
+
+# === Analysis clone workspace (other repos cloned during analysis runs -
+# not APMA's own code, and can be large) ===
+backend/workspaces/
+workspaces/
+
+# === Generated directory dumps (not source) ===
+project-files.txt
+project-structure.txt

@@ -1,0 +1,112 @@
+spring:
+  application:
+    name: modernize-platform
+
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:prod}
+
+  datasource:
+    url: ${SPRING_DATASOURCE_URL}
+    username: ${SPRING_DATASOURCE_USERNAME}
+    password: ${SPRING_DATASOURCE_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+      idle-timeout: 300000
+      connection-timeout: 30000
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        format_sql: true
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+  
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: https://cognito-idp.${AWS_REGION:us-east-1}.amazonaws.com/${COGNITO_USER_POOL_ID:us-east-1_placeholder}
+          jwk-set-uri: https://cognito-idp.${AWS_REGION:us-east-1}.amazonaws.com/${COGNITO_USER_POOL_ID:us-east-1_placeholder}/.well-known/jwks.json
+
+  servlet:
+    multipart:
+      max-file-size: 100MB
+      max-request-size: 100MB
+
+server:
+  port: ${SERVER_PORT:8080}
+  error:
+    include-message: always
+    include-binding-errors: always
+
+# AWS Configuration
+aws:
+  region: ${AWS_REGION:us-east-1}
+  bedrock:
+    # Inference-profile ID, not a bare model ID: this account's Claude 3.5
+    # Sonnet v2 access only supports on-demand invocation through an inference
+    # profile (verified live - the bare model ID returns a ValidationException
+    # asking for one). The original Claude 3 Sonnet model ID hard-caps at 4096
+    # output tokens, which the 19-category assessment schema below cannot fit
+    # in without truncation; this model supports up to 8192.
+    model-id: ${BEDROCK_MODEL_ID:apac.anthropic.claude-3-5-sonnet-20241022-v2:0}
+    max-tokens: 8000
+    temperature: 0.3
+  s3:
+    bucket: ${S3_BUCKET:modernize-platform-artifacts}
+    endpoint: ${S3_ENDPOINT:}
+  sqs:
+    analysis-queue: ${SQS_ANALYSIS_QUEUE:modernize-analysis-queue}
+    deployment-queue: ${SQS_DEPLOYMENT_QUEUE:modernize-deployment-queue}
+    endpoint: ${SQS_ENDPOINT:}
+  cognito:
+    user-pool-id: ${COGNITO_USER_POOL_ID:us-east-1_placeholder}
+    client-id: ${COGNITO_CLIENT_ID:placeholder}
+
+# Application Configuration
+app:
+  workspace:
+    base-path: ${WORKSPACE_PATH:/tmp/modernize/workspaces}
+  github:
+    # Personal access token used to clone private repositories (and to avoid
+    # anonymous GitHub rate limits on public ones). Leave unset for public-only use.
+    token: ${GITHUB_TOKEN:}
+  analysis:
+    max-repo-size-mb: 500
+    timeout-minutes: 30
+  terraform:
+    modules-path: classpath:terraform-templates/
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}
+
+# Springdoc / Swagger
+springdoc:
+  api-docs:
+    path: /api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+
+# Actuator
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: always
+      show-components: always
+
+logging:
+  level:
+    org.springframework.boot.actuate: DEBUG

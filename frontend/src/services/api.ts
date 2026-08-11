@@ -1,0 +1,75 @@
+import axios from 'axios';
+import { useAuthStore } from '../store/authStore';
+
+const api = axios.create({
+  baseURL: import.meta.env.VITE_API_BASE_URL || '/api/v1',
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+// Request interceptor - add auth token
+api.interceptors.request.use(
+  (config) => {
+    const token = useAuthStore.getState().token;
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+  },
+  (error) => Promise.reject(error)
+);
+
+// Response interceptor - handle 401
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.status === 401) {
+      useAuthStore.getState().logout();
+      window.location.href = '/login';
+    }
+    return Promise.reject(error);
+  }
+);
+
+// Project APIs
+export const projectApi = {
+  getAll: () => api.get('/projects'),
+  getById: (id: string) => api.get(`/projects/${id}`),
+  create: (data: { name: string; repositoryUrl: string; branch?: string; description?: string; sourceTechnology?: string }) =>
+    api.post('/projects', data),
+  update: (id: string, data: Partial<{ name: string; description: string }>) =>
+    api.put(`/projects/${id}`, data),
+  delete: (id: string) => api.delete(`/projects/${id}`),
+};
+
+// Analysis APIs
+export const analysisApi = {
+  getLatest: (projectId: string) => api.get(`/projects/${projectId}/analysis/latest`),
+  getAll: (projectId: string) => api.get(`/projects/${projectId}/analysis`),
+  trigger: (projectId: string) => api.post(`/projects/${projectId}/analysis/trigger`),
+};
+
+// Assessment APIs
+export const assessmentApi = {
+  get: (projectId: string) => api.get(`/projects/${projectId}/assessment`),
+  generate: (projectId: string) => api.post(`/projects/${projectId}/assessment/generate`),
+};
+
+// Infrastructure APIs
+export const infrastructureApi = {
+  generate: (projectId: string, environment: string) =>
+    api.post(`/projects/${projectId}/infrastructure/generate?environment=${environment}`),
+  preview: (projectId: string, environment: string) =>
+    api.get(`/projects/${projectId}/infrastructure/preview?environment=${environment}`),
+};
+
+// Report APIs
+export const reportApi = {
+  getSummary: (projectId: string) => api.get(`/projects/${projectId}/reports/summary`),
+  getCostEstimation: (projectId: string, environment: string = 'prod') =>
+    api.get(`/projects/${projectId}/reports/cost-estimation?environment=${environment}`),
+  getMigrationGuide: (projectId: string) => api.get(`/projects/${projectId}/reports/migration-guide`),
+};
+
+export default api;

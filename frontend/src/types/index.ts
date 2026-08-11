@@ -1,0 +1,170 @@
+export interface User {
+  id: string;
+  email: string;
+  fullName: string;
+  role: 'USER' | 'ADMIN' | 'VIEWER';
+  organizationId?: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description?: string;
+  repositoryUrl: string;
+  branch: string;
+  status: ProjectStatus;
+  sourceTechnology?: SourceTechnology;
+  ownerId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ProjectStatus =
+  | 'CREATED' | 'CLONING' | 'ANALYZING' | 'ANALYZED'
+  | 'ASSESSING' | 'ASSESSED' | 'PLANNING' | 'PLANNED'
+  | 'DEPLOYING' | 'DEPLOYED' | 'FAILED';
+
+export type SourceTechnology =
+  | 'JAVA_LEGACY' | 'DOTNET_FRAMEWORK' | 'COBOL'
+  | 'PHP' | 'PYTHON_LEGACY' | 'NODEJS_LEGACY';
+
+export interface AnalysisResult {
+  id: string;
+  projectId: string;
+  totalFiles: number;
+  totalLinesOfCode: number;
+  primaryLanguage: string;
+  languageBreakdown: Record<string, number>;
+  dependencies: Record<string, string>;
+  frameworksDetected: Record<string, unknown>;
+  complexityScore: number;
+  databaseType: string;
+  hasTests: boolean;
+  testCoveragePercent?: number;
+  apiEndpoints?: unknown;
+  architecturePattern?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface Assessment {
+  id: string;
+  projectId: string;
+  modernizationStrategy: ModernizationStrategy;
+  readinessScore: number;
+  estimatedEffortWeeks: number;
+  riskLevel: RiskLevel;
+  summary: string;
+  targetArchitecture: Record<string, string>;
+  migrationPhases: MigrationPhase[];
+  recommendations: Recommendation[];
+  scores?: ExecutiveScores;
+  detailedFindings?: DetailedFindings;
+  createdAt: string;
+}
+
+// Executive Dashboard - the 9 scores from the 19-category assessment.
+export interface ExecutiveScores {
+  overallModernizationScore: number;
+  microservicesReadiness: number;
+  containerizationReadiness: number;
+  kubernetesReadiness: number;
+  securityScore: number;
+  codeQualityScore: number;
+  devOpsReadiness: number;
+  iacReadiness: number;
+  cloudNativeReadiness: number;
+}
+
+export interface MonolithAssessment {
+  type: string;
+  couplingScore: number;
+  complexityScore: number;
+  reasoning: string;
+}
+
+export interface MicroservicesDecomposition {
+  candidateServices: string[];
+  boundedContexts: string;
+}
+
+export interface KubernetesAssessment {
+  recommendation: string;
+  reasoning: string;
+}
+
+export interface TechnicalRisks {
+  high: string[];
+  medium: string[];
+  low: string[];
+}
+
+export interface AiModernizationOpportunity {
+  service: string;
+  opportunity: string;
+}
+
+export interface RoadmapPhase {
+  phase: number;
+  name: string;
+  focus: string;
+}
+
+// The interpretive half of the 19-category assessment - see
+// AIAssessmentService.extractDetailedFindings on the backend.
+export interface DetailedFindings {
+  monolithAssessment?: MonolithAssessment;
+  microservicesDecomposition?: MicroservicesDecomposition;
+  containerizationAssessment?: string;
+  kubernetesAssessment?: KubernetesAssessment;
+  codeQualityAssessment?: string;
+  securityAssessment?: string;
+  apiMaturityAssessment?: string;
+  devOpsAssessment?: string;
+  iacAssessment?: string;
+  technicalRisks?: TechnicalRisks;
+  aiModernizationOpportunities?: AiModernizationOpportunity[];
+  roadmap?: RoadmapPhase[];
+  awsServicesRecommended?: string[];
+}
+
+export type ModernizationStrategy =
+  | 'REHOST' | 'REPLATFORM' | 'REFACTOR' | 'REARCHITECT' | 'REBUILD' | 'REPLACE';
+
+export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+
+export interface MigrationPhase {
+  phase: number;
+  name: string;
+  duration: string;
+  description: string;
+}
+
+export interface Recommendation {
+  id: string;
+  title: string;
+  description: string;
+  category: RecommendationCategory;
+  priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  effortEstimate: string;
+  awsServices: string;
+  isAutomated: boolean;
+}
+
+export type RecommendationCategory =
+  | 'COMPUTE' | 'DATABASE' | 'STORAGE' | 'NETWORKING'
+  | 'SECURITY' | 'MONITORING' | 'CICD' | 'CONTAINERIZATION';
+
+export interface CostEstimation {
+  currentMonthlyCost: Record<string, number>;
+  projectedMonthlyCost: Record<string, number>;
+  annualSavings: number;
+  savingsPercent: number;
+  breakEvenMonths: number;
+}
+
+export interface ServiceHealth {
+  name: string;
+  status: 'healthy' | 'degraded' | 'down';
+  latency: number;
+  uptime: number;
+}

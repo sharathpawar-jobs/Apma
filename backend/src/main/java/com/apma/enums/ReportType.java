@@ -1,0 +1,9 @@
+package com.apma.enums;
+
+public enum ReportType {
+    MODERNIZATION_ASSESSMENT,
+    ARCHITECTURE_REVIEW,
+    COST_ANALYSIS,
+    SECURITY_ASSESSMENT,
+    MIGRATION_PLAN
+}

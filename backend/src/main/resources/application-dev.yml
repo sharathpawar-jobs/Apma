@@ -1,0 +1,54 @@
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL}
+    username: ${SPRING_DATASOURCE_USERNAME}
+    password: ${SPRING_DATASOURCE_PASSWORD}
+  jpa:
+    show-sql: true
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate:
+        format_sql: true
+
+  flyway:
+    enabled: false
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # In dev mode, we disable JWT validation and use a mock auth
+          issuer-uri: http://localhost:8080/mock-auth
+
+    
+# Dev AWS - use LocalStack
+aws:
+  region: us-east-1
+  bedrock:
+    model-id: anthropic.claude-3-sonnet-20240229-v1:0
+    max-tokens: 4096
+    temperature: 0.3
+    # In dev, mock responses if no Bedrock access
+    mock-enabled: ${BEDROCK_MOCK:false}
+  s3:
+    bucket: modernize-platform-artifacts
+    endpoint: http://localhost:4566
+  sqs:
+    analysis-queue: modernize-analysis-queue
+    deployment-queue: modernize-deployment-queue
+    endpoint: http://localhost:4566
+
+app:
+  workspace:
+    base-path: ./workspaces
+  security:
+    # Disable auth for local development
+    permit-all: true
+
+logging:
+  level:
+    com.modernize.platform: DEBUG
+    org.springframework.security: DEBUG
+    org.hibernate.SQL: DEBUG
+    org.hibernate.type.descriptor.sql.BasicBinder: TRACE
