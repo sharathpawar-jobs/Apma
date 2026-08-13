@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { projectApi } from '../services/api';
+import { useProjectStore } from '../store/projectStore';
 import { GitBranch, Loader2, AlertCircle } from 'lucide-react';
 
 const technologies = [
@@ -16,6 +17,8 @@ const technologies = [
 
 export default function NewProject() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const setSelectedProject = useProjectStore((s) => s.setSelectedProject);
   const [name, setName] = useState('');
   const [repositoryUrl, setRepositoryUrl] = useState('');
   const [branch, setBranch] = useState('');
@@ -31,6 +34,8 @@ export default function NewProject() {
       sourceTechnology,
     }),
     onSuccess: (response) => {
+      queryClient.invalidateQueries({ queryKey: ['projects'] });
+      setSelectedProject(response.data.id);
       navigate(`/projects/${response.data.id}/analysis`);
     },
   });
@@ -54,7 +59,8 @@ export default function NewProject() {
         {createMutation.isError && (
           <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-md flex items-center gap-2 text-sm text-red-700">
             <AlertCircle size={16} />
-            Failed to create project. Please check your inputs and try again.
+            {(createMutation.error as any)?.response?.data?.message
+              || 'Failed to create project. Please check your inputs and try again.'}
           </div>
         )}
 

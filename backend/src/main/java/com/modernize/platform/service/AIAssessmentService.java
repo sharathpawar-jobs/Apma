@@ -21,6 +21,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.InvokeModelRequest;
 import software.amazon.awssdk.services.bedrockruntime.model.InvokeModelResponse;
 
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Service
@@ -81,6 +82,26 @@ public class AIAssessmentService {
                 assessment = invokeBedrockForAssessment(project, analysis);
             }
 
+            // Best-effort second call for deep-dive content (per-candidate
+            // microservices detail, code-quality findings, richer roadmap) -
+            // isolated in its own try/catch so a failure here never fails the
+            // base assessment above, which already succeeded and is the real
+            // deliverable. Run synchronously here (not as a separate follow-up
+            // async call) so both land together before the frontend's polling
+            // ever observes this assessment - its refetchInterval stops the
+            // instant any assessment data exists, so a later-arriving deep
+            // call would otherwise never be seen.
+            try {
+                List<String> candidateNames = extractCandidateServiceNames(assessment);
+                Map<String, Object> deepFindings = bedrockConfig.isMockEnabled()
+                        ? generateMockDeepFindings(candidateNames)
+                        : invokeBedrockForDeepFindings(project, analysis, candidateNames);
+                assessment.setDeepFindings(deepFindings);
+            } catch (Exception e) {
+                log.warn("Deep-findings generation failed for project {} - base assessment still saved without it.",
+                        projectId, e);
+            }
+
             // Bedrock calls can take several seconds; if the project was
             // deleted in the meantime, don't resurrect it via save().
             if (!projectRepository.existsById(projectId)) {
@@ -135,7 +156,208 @@ public class AIAssessmentService {
         List<Map<String, Object>> content = (List<Map<String, Object>>) responseMap.get("content");
         String aiResponse = (String) content.get(0).get("text");
 
-        return parseAIResponse(aiResponse, project);
+        return parseAIResponse(aiResponse, project, analysis);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<String> extractCandidateServiceNames(Assessment baseAssessment) {
+        if (baseAssessment.getDetailedFindings() == null) return List.of();
+        Object decomposition = baseAssessment.getDetailedFindings().get("microservicesDecomposition");
+        if (!(decomposition instanceof Map)) return List.of();
+        Object candidates = ((Map<String, Object>) decomposition).get("candidateServices");
+        if (!(candidates instanceof List)) return List.of();
+        return ((List<?>) candidates).stream().map(String::valueOf).collect(Collectors.toList());
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> invokeBedrockForDeepFindings(Project project, AnalysisResult analysis,
+                                                               List<String> candidateServiceNames) throws Exception {
+        String prompt = buildDeepFindingsPrompt(project, analysis, candidateServiceNames);
+
+        String requestBody = objectMapper.writeValueAsString(Map.of(
+                "anthropic_version", "bedrock-2023-05-31",
+                "max_tokens", bedrockConfig.getDeepMaxTokens(),
+                "temperature", bedrockConfig.getTemperature(),
+                "messages", List.of(Map.of(
+                        "role", "user",
+                        "content", prompt
+                ))
+        ));
+
+        InvokeModelRequest request = InvokeModelRequest.builder()
+                .modelId(bedrockConfig.getModelId())
+                .contentType("application/json")
+                .accept("application/json")
+                .body(SdkBytes.fromUtf8String(requestBody))
+                .build();
+
+        InvokeModelResponse response = bedrockRuntimeClient.invokeModel(request);
+        String responseBody = response.body().asUtf8String();
+
+        Map<String, Object> responseMap = objectMapper.readValue(responseBody, new TypeReference<>() {});
+        List<Map<String, Object>> content = (List<Map<String, Object>>) responseMap.get("content");
+        String aiResponse = (String) content.get(0).get("text");
+
+        return parseDeepFindingsResponse(aiResponse);
+    }
+
+    private String buildDeepFindingsPrompt(Project project, AnalysisResult analysis, List<String> candidateServiceNames) {
+        String repositoryFacts = formatRepositoryFacts(analysis);
+        String candidatesList = candidateServiceNames.isEmpty()
+                ? "(none identified in the base assessment - if decomposition doesn't make sense for this "
+                    + "app, return an empty microservicesCandidates array rather than inventing services)"
+                : String.join(", ", candidateServiceNames);
+
+        return String.format("""
+                You are continuing a modernization assessment for the same application, elaborating on
+                findings already established rather than starting over. Base every finding strictly on
+                the evidence given below - do not assume infrastructure, tooling, or environments that
+                are not present in the repository.
+
+                ## Application Details
+                - Name: %s
+                - Primary Language: %s
+                - Total Files: %d
+                - Lines of Code: %d
+                - Complexity Score: %.1f/10
+
+                ## Repository Facts (computed deterministically - treat as ground truth)
+                %s
+
+                ## Candidate microservices already identified in the base assessment
+                %s
+
+                Elaborate on THESE SAME candidates - do not invent a different set or a different count.
+                If none were identified above, return an empty microservicesCandidates array.
+
+                ## Required Output (JSON format):
+                {
+                  "microservicesCandidates": [
+                    {
+                      "name": "must exactly match one of the candidate names above",
+                      "businessCapability": "1 sentence - what business function this service owns",
+                      "sourcePackages": ["package.name.suggestion"],
+                      "dependencies": ["other candidate service names this one depends on, if any"],
+                      "apis": ["representative endpoint paths this service would own, if determinable from repository facts"],
+                      "databaseDependencies": ["tables/entities this service would own, if determinable"],
+                      "couplingLevel": "LOW|MEDIUM|HIGH",
+                      "complexity": "LOW|MEDIUM|HIGH",
+                      "migrationPriority": "LOW|MEDIUM|HIGH"
+                    }
+                  ],
+                  "codeQualityFindings": [
+                    {
+                      "category": "LARGE_CLASS|LARGE_METHOD|DUPLICATION|DEAD_CODE|TIGHT_COUPLING|DESIGN_PATTERN|TECH_DEBT",
+                      "description": "1-2 sentences, specific to this codebase",
+                      "location": "file or package if determinable from repository facts, otherwise 'general'",
+                      "remediation": "1 sentence, actionable"
+                    }
+                  ],
+                  "roadmapDetail": [
+                    {
+                      "phase": 1,
+                      "name": "Assessment & Remediation",
+                      "activities": ["specific activity", "..."],
+                      "dependencies": ["what must complete first, or [] if none"],
+                      "complexity": "LOW|MEDIUM|HIGH",
+                      "risks": ["specific risk for this phase"],
+                      "expectedOutcome": "1 sentence - what's true once this phase is done"
+                    }
+                  ]
+                }
+
+                Provide 3-5 codeQualityFindings grounded in the repository facts above (complexity
+                score, class/method counts, test presence) - do not fabricate specific line numbers or
+                file names that aren't evidenced by the facts given; use general locations like
+                "controller layer" or "service layer" when a specific file isn't determinable.
+
+                Provide exactly 5 roadmapDetail phases matching this order: (1) Assessment &
+                Remediation, (2) Containerization, (3) Infrastructure Setup, (4) AWS Migration,
+                (5) Optimization - elaborating each with activities/dependencies/complexity/risks
+                specific to this application.
+
+                Provide the response as valid JSON only - no prose before or after the JSON object.
+                """,
+                project.getName(),
+                analysis.getPrimaryLanguage(),
+                analysis.getTotalFiles(),
+                analysis.getTotalLinesOfCode(),
+                analysis.getComplexityScore(),
+                repositoryFacts,
+                candidatesList
+        );
+    }
+
+    private Map<String, Object> parseDeepFindingsResponse(String aiResponse) throws Exception {
+        String json = aiResponse;
+        int fenceStart = aiResponse.indexOf("```json");
+        if (fenceStart != -1) {
+            String afterFence = aiResponse.substring(fenceStart + 7);
+            int fenceEnd = afterFence.indexOf("```");
+            json = fenceEnd != -1 ? afterFence.substring(0, fenceEnd) : afterFence;
+        }
+
+        Map<String, Object> parsed;
+        try {
+            parsed = objectMapper.readValue(json.trim(), new TypeReference<>() {});
+        } catch (Exception e) {
+            log.error("Failed to parse Bedrock deep-findings response as JSON. Raw response:\n{}", aiResponse);
+            throw e;
+        }
+
+        Map<String, Object> deepFindings = new LinkedHashMap<>();
+        deepFindings.put("microservicesCandidates",
+                parseListOfMapsSafe(parsed.get("microservicesCandidates"), "microservicesCandidates"));
+        deepFindings.put("codeQualityFindings",
+                parseListOfMapsSafe(parsed.get("codeQualityFindings"), "codeQualityFindings"));
+        deepFindings.put("roadmapDetail",
+                parseListOfMapsSafe(parsed.get("roadmapDetail"), "roadmapDetail"));
+        return deepFindings;
+    }
+
+    private Map<String, Object> generateMockDeepFindings(List<String> candidateServiceNames) {
+        Map<String, Object> deepFindings = new LinkedHashMap<>();
+
+        List<Map<String, Object>> candidates = new ArrayList<>();
+        for (String name : candidateServiceNames) {
+            Map<String, Object> candidate = new LinkedHashMap<>();
+            candidate.put("name", name);
+            candidate.put("businessCapability", "Mock data: owns the " + name.toLowerCase() + " domain.");
+            candidate.put("sourcePackages", List.of("com.example." + name.toLowerCase().replace(" ", "")));
+            candidate.put("dependencies", List.of());
+            candidate.put("apis", List.of());
+            candidate.put("databaseDependencies", List.of());
+            candidate.put("couplingLevel", "MEDIUM");
+            candidate.put("complexity", "MEDIUM");
+            candidate.put("migrationPriority", "MEDIUM");
+            candidates.add(candidate);
+        }
+        deepFindings.put("microservicesCandidates", candidates);
+
+        deepFindings.put("codeQualityFindings", List.of(
+                Map.of("category", "TECH_DEBT", "description", "Mock data: no major code smells flagged.",
+                        "location", "general", "remediation", "Mock data: none required.")
+        ));
+
+        deepFindings.put("roadmapDetail", List.of(
+                Map.of("phase", 1, "name", "Assessment & Remediation",
+                        "activities", List.of("Mock data: review findings"), "dependencies", List.of(),
+                        "complexity", "LOW", "risks", List.of(), "expectedOutcome", "Mock data: findings addressed"),
+                Map.of("phase", 2, "name", "Containerization",
+                        "activities", List.of("Mock data: build Docker image"), "dependencies", List.of("Phase 1"),
+                        "complexity", "MEDIUM", "risks", List.of(), "expectedOutcome", "Mock data: app containerized"),
+                Map.of("phase", 3, "name", "Infrastructure Setup",
+                        "activities", List.of("Mock data: provision AWS resources"), "dependencies", List.of("Phase 2"),
+                        "complexity", "MEDIUM", "risks", List.of(), "expectedOutcome", "Mock data: infra ready"),
+                Map.of("phase", 4, "name", "AWS Migration",
+                        "activities", List.of("Mock data: migrate data and cut over"), "dependencies", List.of("Phase 3"),
+                        "complexity", "HIGH", "risks", List.of(), "expectedOutcome", "Mock data: live on AWS"),
+                Map.of("phase", 5, "name", "Optimization",
+                        "activities", List.of("Mock data: tune cost and performance"), "dependencies", List.of("Phase 4"),
+                        "complexity", "LOW", "risks", List.of(), "expectedOutcome", "Mock data: optimized")
+        ));
+
+        return deepFindings;
     }
 
     private String buildAssessmentPrompt(Project project, AnalysisResult analysis) {
@@ -366,7 +588,48 @@ public class AIAssessmentService {
         return sb.toString();
     }
 
-    private Assessment parseAIResponse(String aiResponse, Project project) throws Exception {
+    // Two additional Executive Dashboard scores, computed deterministically in
+    // Java rather than asked of Bedrock - the existing 8000-token output schema
+    // is already at 97% of the model's cap, so nothing new is added to what
+    // Bedrock is asked to generate. Applied to both the real and mock paths so
+    // they're always present together with the other 9 scores.
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> computeDeterministicScores(AnalysisResult analysis) {
+        Map<String, Object> scores = new LinkedHashMap<>();
+        Map<String, Object> pattern = analysis.getArchitecturePattern();
+        Map<String, Object> inventory = pattern != null
+                ? (Map<String, Object>) pattern.get("repositoryInventory") : null;
+
+        if (inventory != null && inventory.get("dependencyRiskScore") instanceof Number riskScore) {
+            int health = 100 - riskScore.intValue();
+            scores.put("dependencyHealthScore", Math.max(0, Math.min(100, health)));
+        }
+
+        int apiScore = 0;
+        if (inventory != null) {
+            Object endpointCountObj = inventory.get("apiEndpointCount");
+            int endpointCount = endpointCountObj instanceof Number n ? n.intValue() : 0;
+            if (endpointCount > 0) apiScore += 30;
+            if (Boolean.TRUE.equals(inventory.get("hasOpenApiSpec"))) apiScore += 40;
+        }
+        if (hasVersionedApiPaths(analysis)) apiScore += 30;
+        scores.put("apiMaturityScore", Math.min(100, apiScore));
+
+        return scores;
+    }
+
+    private static final Pattern API_VERSION_PATH_PATTERN = Pattern.compile("/v\\d+/");
+
+    private boolean hasVersionedApiPaths(AnalysisResult analysis) {
+        List<Map<String, String>> endpoints = analysis.getApiEndpoints();
+        if (endpoints == null) return false;
+        return endpoints.stream().anyMatch(e -> {
+            String path = e.get("path");
+            return path != null && API_VERSION_PATH_PATTERN.matcher(path).find();
+        });
+    }
+
+    private Assessment parseAIResponse(String aiResponse, Project project, AnalysisResult analysis) throws Exception {
         // Extract JSON from response
         String json = aiResponse;
         int fenceStart = aiResponse.indexOf("```json");
@@ -376,18 +639,30 @@ public class AIAssessmentService {
             json = fenceEnd != -1 ? afterFence.substring(0, fenceEnd) : afterFence;
         }
 
-        Map<String, Object> parsed = objectMapper.readValue(json.trim(), new TypeReference<>() {});
+        Map<String, Object> parsed;
+        try {
+            parsed = objectMapper.readValue(json.trim(), new TypeReference<>() {});
+        } catch (Exception e) {
+            // Almost always means the response was truncated (hit max-tokens) or the
+            // model didn't follow the JSON-only instruction - log the raw response so
+            // a future occurrence is actually diagnosable instead of just "FAILED".
+            log.error("Failed to parse Bedrock assessment response as JSON. Raw response:\n{}", aiResponse);
+            throw e;
+        }
+
+        Map<String, Object> scores = parseMapSafe(parsed.get("scores"), "scores");
+        scores.putAll(computeDeterministicScores(analysis));
 
         Assessment assessment = Assessment.builder()
                 .project(project)
                 .modernizationStrategy(parseStrategySafe((String) parsed.get("modernizationStrategy")))
-                .readinessScore(((Number) parsed.get("readinessScore")).doubleValue())
-                .estimatedEffortWeeks(((Number) parsed.get("estimatedEffortWeeks")).intValue())
+                .readinessScore(parseReadinessScoreSafe(parsed.get("readinessScore")))
+                .estimatedEffortWeeks(parseEstimatedEffortWeeksSafe(parsed.get("estimatedEffortWeeks")))
                 .riskLevel(parseRiskLevelSafe((String) parsed.get("riskLevel")))
                 .summary((String) parsed.get("summary"))
-                .targetArchitecture((Map<String, Object>) parsed.get("targetArchitecture"))
-                .migrationPhases((List<Map<String, Object>>) parsed.get("migrationPhases"))
-                .scores((Map<String, Object>) parsed.get("scores"))
+                .targetArchitecture(parseMapSafe(parsed.get("targetArchitecture"), "targetArchitecture"))
+                .migrationPhases(parseListOfMapsSafe(parsed.get("migrationPhases"), "migrationPhases"))
+                .scores(scores)
                 .detailedFindings(extractDetailedFindings(parsed))
                 .build();
 
@@ -415,6 +690,19 @@ public class AIAssessmentService {
     }
 
     private Assessment generateMockAssessment(Project project, AnalysisResult analysis) {
+        Map<String, Object> mockScores = new LinkedHashMap<>(Map.of(
+                "overallModernizationScore", 68,
+                "microservicesReadiness", 55,
+                "containerizationReadiness", 72,
+                "kubernetesReadiness", 60,
+                "securityScore", 64,
+                "codeQualityScore", 70,
+                "devOpsReadiness", 50,
+                "iacReadiness", 45,
+                "cloudNativeReadiness", 58
+        ));
+        mockScores.putAll(computeDeterministicScores(analysis));
+
         Assessment assessment = Assessment.builder()
                 .project(project)
                 .modernizationStrategy(Assessment.ModernizationStrategy.REFACTOR)
@@ -447,17 +735,7 @@ public class AIAssessmentService {
                         Map.of("phase", 6, "name", "Cutover",
                                 "duration", "2 weeks", "description", "Gradual traffic migration")
                 ))
-                .scores(Map.of(
-                        "overallModernizationScore", 68,
-                        "microservicesReadiness", 55,
-                        "containerizationReadiness", 72,
-                        "kubernetesReadiness", 60,
-                        "securityScore", 64,
-                        "codeQualityScore", 70,
-                        "devOpsReadiness", 50,
-                        "iacReadiness", 45,
-                        "cloudNativeReadiness", 58
-                ))
+                .scores(mockScores)
                 .detailedFindings(mockDetailedFindings())
                 .build();
 
@@ -596,6 +874,40 @@ public class AIAssessmentService {
                 Map.of("phase", 5, "name", "Optimization", "focus", "Tune cost, performance, and reliability")));
         details.put("awsServicesRecommended", new ArrayList<>(FIXED_CORE_SERVICES));
         return details;
+    }
+
+    private double parseReadinessScoreSafe(Object value) {
+        if (value instanceof Number n) {
+            return n.doubleValue();
+        }
+        log.warn("Missing or invalid readinessScore in assessment response, defaulting to 50.0");
+        return 50.0;
+    }
+
+    private int parseEstimatedEffortWeeksSafe(Object value) {
+        if (value instanceof Number n) {
+            return n.intValue();
+        }
+        log.warn("Missing or invalid estimatedEffortWeeks in assessment response, defaulting to 8");
+        return 8;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> parseMapSafe(Object value, String fieldName) {
+        if (value instanceof Map) {
+            return (Map<String, Object>) value;
+        }
+        log.warn("Missing or invalid {} in assessment response, defaulting to empty map", fieldName);
+        return new LinkedHashMap<>();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> parseListOfMapsSafe(Object value, String fieldName) {
+        if (value instanceof List) {
+            return (List<Map<String, Object>>) value;
+        }
+        log.warn("Missing or invalid {} in assessment response, defaulting to empty list", fieldName);
+        return new ArrayList<>();
     }
 
     private Recommendation.RecommendationCategory parseCategorySafe(String category) {

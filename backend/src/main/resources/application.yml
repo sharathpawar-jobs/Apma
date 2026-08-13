@@ -60,6 +60,9 @@ aws:
     # in without truncation; this model supports up to 8192.
     model-id: ${BEDROCK_MODEL_ID:apac.anthropic.claude-3-5-sonnet-20241022-v2:0}
     max-tokens: 8000
+    # Second, isolated call for deep-dive content (microservices detail, code
+    # quality findings, richer roadmap) - narrower ask, comfortably under cap.
+    deep-max-tokens: 6000
     temperature: 0.3
   s3:
     bucket: ${S3_BUCKET:modernize-platform-artifacts}

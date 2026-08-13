@@ -23,6 +23,13 @@ public class BedrockConfig {
     @Value("${aws.bedrock.max-tokens:4096}")
     private int maxTokens;
 
+    // Token budget for the second, isolated "deep findings" call (per-candidate
+    // microservices detail, code-quality findings, richer roadmap) - kept well
+    // under the model's 8192 cap since its ask is narrower than the base
+    // assessment's already-tight 8000-token call.
+    @Value("${aws.bedrock.deep-max-tokens:6000}")
+    private int deepMaxTokens;
+
     @Value("${aws.bedrock.temperature:0.3}")
     private double temperature;
 
@@ -65,6 +72,10 @@ public class BedrockConfig {
 
     public int getMaxTokens() {
         return maxTokens;
+    }
+
+    public int getDeepMaxTokens() {
+        return deepMaxTokens;
     }
 
     public double getTemperature() {

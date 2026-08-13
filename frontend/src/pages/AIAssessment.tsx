@@ -1,8 +1,22 @@
+import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { assessmentApi, analysisApi, projectApi } from '../services/api';
-import { Brain, Shield, Clock, TrendingUp, Loader2, Zap, AlertTriangle, RefreshCw, Sparkles, Boxes, Network } from 'lucide-react';
+import { Brain, Shield, Clock, TrendingUp, Loader2, Zap, AlertTriangle, RefreshCw, Sparkles, Boxes, Network, CheckCircle2, ArrowRight } from 'lucide-react';
 import type { Assessment, ExecutiveScores } from '../types';
+import PipelineProgress from '../components/PipelineProgress';
+import { AI_ASSESSMENT_STAGES } from '../constants/pipelineStages';
+import { usePipelineStartTime } from '../hooks/usePipelineTiming';
+import SecurityFindingsPanel from '../components/assessment/SecurityFindingsPanel';
+import ContainerizationChecklist from '../components/assessment/ContainerizationChecklist';
+import ApiEndpointsPanel from '../components/assessment/ApiEndpointsPanel';
+import DependencyHealthPanel from '../components/assessment/DependencyHealthPanel';
+import MonolithToServicesDiagram from '../components/assessment/MonolithToServicesDiagram';
+import MicroservicesCandidatesPanel from '../components/assessment/MicroservicesCandidatesPanel';
+import CodeQualityFindingsPanel from '../components/assessment/CodeQualityFindingsPanel';
+import RoadmapDetailPanel from '../components/assessment/RoadmapDetailPanel';
+import DisclaimerBanner from '../components/assessment/DisclaimerBanner';
+import EvidenceBadge from '../components/assessment/EvidenceBadge';
 
 const scoreLabels: Record<keyof ExecutiveScores, string> = {
   overallModernizationScore: 'Overall',
@@ -14,6 +28,8 @@ const scoreLabels: Record<keyof ExecutiveScores, string> = {
   devOpsReadiness: 'DevOps',
   iacReadiness: 'IaC',
   cloudNativeReadiness: 'Cloud-Native',
+  dependencyHealthScore: 'Dependency Health',
+  apiMaturityScore: 'API Maturity',
 };
 
 function scoreColor(score: number): string {
@@ -47,27 +63,46 @@ export default function AIAssessment() {
     queryKey: ['project', id],
     queryFn: () => projectApi.getById(id!),
     enabled: !!id && id !== 'latest',
+    refetchInterval: (query) => {
+      // Keep polling while the pipeline is running so this page can actually
+      // observe ANALYZED -> ASSESSING -> ASSESSED/FAILED as it happens.
+      const status = query.state.data?.data?.status;
+      return ['CREATED', 'CLONING', 'ANALYZING', 'ASSESSING'].includes(status) ? 3000 : false;
+    },
   });
   const projectStatus = projectData?.data?.status;
 
-  const { data, isLoading, refetch } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: ['assessment', id],
     queryFn: () => assessmentApi.get(id!),
     enabled: !!id && id !== 'latest',
     retry: false,
-    refetchInterval: (query) => {
-      // Keep polling while assessment is being generated
-      const err = query.state.error as any;
-      if (err?.response?.status === 404) return false;
-      if (!query.state.data?.data) return 3000;
-      return false;
-    },
+    refetchInterval: (query) => (
+      // Getting a 404 here just means the assessment doesn't exist YET (it's
+      // still generating) - keep polling through that, only stop once real
+      // data has actually arrived.
+      query.state.data?.data ? false : 3000
+    ),
   });
+
+  const { data: analysisData } = useQuery({
+    queryKey: ['analysis', id],
+    queryFn: () => analysisApi.getLatest(id!),
+    enabled: !!id && id !== 'latest' && !!projectStatus && !['CREATED', 'CLONING', 'ANALYZING'].includes(projectStatus),
+    retry: false,
+  });
+  const analysis = analysisData?.data || null;
+  const repositoryInventory = analysis?.architecturePattern?.repositoryInventory;
 
   const generateMutation = useMutation({
     mutationFn: () => assessmentApi.generate(id!),
     onSuccess: () => {
-      setTimeout(() => refetch(), 5000);
+      // The project flips to ASSESSING asynchronously (there's a short delay
+      // before it does) - give it a moment before invalidating so the
+      // project-status poller above picks up the in-progress state.
+      setTimeout(() => {
+        queryClient.invalidateQueries({ queryKey: ['project', id] });
+      }, 1000);
     },
   });
 
@@ -81,6 +116,27 @@ export default function AIAssessment() {
   });
 
   const assessment: Assessment | null = data?.data || null;
+  const isAssessing = !assessment && projectStatus === 'ASSESSING';
+  const startedAt = usePipelineStartTime(id, 'assessment', isAssessing);
+
+  // Track whether we actually observed this assessment go from in-progress
+  // to complete this session, so the completion banner only shows for that
+  // real transition - never on a cold load of an already-finished assessment.
+  const inProgressKey = id ? `apma:assessment-inprogress-seen:${id}` : '';
+  const [showCompletionBanner, setShowCompletionBanner] = useState(false);
+
+  useEffect(() => {
+    if (isAssessing && inProgressKey) {
+      sessionStorage.setItem(inProgressKey, '1');
+    }
+  }, [isAssessing, inProgressKey]);
+
+  useEffect(() => {
+    if (assessment && inProgressKey && sessionStorage.getItem(inProgressKey) === '1') {
+      setShowCompletionBanner(true);
+      sessionStorage.removeItem(inProgressKey);
+    }
+  }, [assessment, inProgressKey]);
 
   if (isLoading) {
     return (
@@ -117,12 +173,38 @@ export default function AIAssessment() {
     );
   }
 
-  if (!assessment && projectStatus && ['CREATED', 'CLONING', 'ANALYZING', 'ASSESSING'].includes(projectStatus)) {
+  if (!assessment && projectStatus && ['CREATED', 'CLONING', 'ANALYZING'].includes(projectStatus)) {
     return (
-      <div className="flex flex-col items-center justify-center h-64">
-        <Loader2 size={32} className="animate-spin text-aws-blue" />
-        <span className="mt-3 text-gray-600">Pipeline still running - assessment isn't ready yet.</span>
+      <div className="card p-12 text-center">
+        <Loader2 size={32} className="mx-auto animate-spin text-aws-blue mb-4" />
+        <h3 className="text-lg font-medium text-gray-900 mb-2">Repository Analysis Still Running</h3>
+        <p className="text-gray-500 max-w-md mx-auto mb-6">
+          AI Assessment needs a completed repository analysis first. Track its progress on the
+          Repository Analysis tab.
+        </p>
+        <button
+          onClick={() => navigate(`/projects/${id}/analysis`)}
+          className="btn-secondary inline-flex items-center gap-2"
+        >
+          View Repository Analysis <ArrowRight size={16} />
+        </button>
       </div>
+    );
+  }
+
+  if (isAssessing) {
+    return (
+      <PipelineProgress
+        projectName={projectData?.data?.name}
+        repositoryUrl={projectData?.data?.repositoryUrl}
+        statusLabel="Assessing"
+        stageState="active"
+        checklist={AI_ASSESSMENT_STAGES}
+        insights={AI_ASSESSMENT_STAGES.map((s) => s.insight)}
+        startedAt={startedAt}
+        headline="APMA is analyzing your application."
+        bodyCopy="The assessment may take a few minutes depending on repository size and complexity."
+      />
     );
   }
 
@@ -161,6 +243,31 @@ export default function AIAssessment() {
         <h1 className="text-2xl font-bold text-gray-900">AI Assessment</h1>
         <p className="text-sm text-gray-600 mt-1">AI-powered modernization recommendations</p>
       </div>
+
+      <DisclaimerBanner />
+
+      {showCompletionBanner && (() => {
+        const candidateCount = assessment?.detailedFindings?.microservicesDecomposition?.candidateServices?.length;
+        const fileCount = analysis?.totalFiles;
+        if (!candidateCount && !fileCount) return null;
+        const clauses = [
+          fileCount ? `analyzed ${fileCount.toLocaleString()} files` : null,
+          candidateCount ? `identified ${candidateCount} candidate microservice${candidateCount === 1 ? '' : 's'}` : null,
+        ].filter(Boolean);
+        return (
+          <div className="mb-6 p-4 bg-green-50 border border-green-200 rounded-lg flex items-start justify-between gap-4">
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 size={18} className="text-green-600 flex-shrink-0 mt-0.5" />
+              <p className="text-sm text-green-800">
+                Assessment completed successfully. APMA {clauses.join(' and ')}.
+              </p>
+            </div>
+            <button onClick={() => setShowCompletionBanner(false)} className="text-green-600 hover:text-green-800 text-sm flex-shrink-0">
+              Dismiss
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Overview Cards */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
@@ -205,6 +312,9 @@ export default function AIAssessment() {
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
             {(Object.keys(scoreLabels) as (keyof ExecutiveScores)[]).map((key) => {
               const value = assessment.scores![key];
+              // Older assessments predate dependencyHealthScore/apiMaturityScore -
+              // skip the tile rather than showing a blank/undefined score.
+              if (value == null) return null;
               return (
                 <div key={key} className={`p-3 rounded-lg border text-center ${scoreColor(value)}`}>
                   <p className="text-2xl font-bold">{value}</p>
@@ -219,6 +329,10 @@ export default function AIAssessment() {
       {/* Detailed Findings */}
       {assessment.detailedFindings && (
         <>
+          <div className="flex items-center gap-2 mb-3">
+            <h2 className="text-sm font-semibold text-gray-500 uppercase tracking-wide">AI-Generated Insights</h2>
+            <EvidenceBadge tier="Inferred" />
+          </div>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
             {assessment.detailedFindings.monolithAssessment && (
               <div className="card p-5">
@@ -333,25 +447,66 @@ export default function AIAssessment() {
             </div>
           )}
 
-          {/* Modernization Roadmap */}
-          {assessment.detailedFindings.roadmap && assessment.detailedFindings.roadmap.length > 0 && (
-            <div className="card p-6 mb-6">
-              <h2 className="text-lg font-semibold mb-4">Modernization Roadmap</h2>
-              <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
-                {assessment.detailedFindings.roadmap.map((phase) => (
-                  <div key={phase.phase} className="p-3 border border-gray-200 rounded-lg">
-                    <div className="w-6 h-6 rounded-full bg-gray-800 text-white flex items-center justify-center text-xs font-bold mb-2">
-                      {phase.phase}
+          {/* Modernization Roadmap - the richer per-phase version from the
+              deep-findings call when available, falling back to the thin
+              phase/focus grid from the base assessment otherwise. */}
+          {assessment.deepFindings?.roadmapDetail && assessment.deepFindings.roadmapDetail.length > 0 ? (
+            <RoadmapDetailPanel phases={assessment.deepFindings.roadmapDetail} />
+          ) : (
+            assessment.detailedFindings.roadmap && assessment.detailedFindings.roadmap.length > 0 && (
+              <div className="card p-6 mb-6">
+                <h2 className="text-lg font-semibold mb-4">Modernization Roadmap</h2>
+                <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+                  {assessment.detailedFindings.roadmap.map((phase) => (
+                    <div key={phase.phase} className="p-3 border border-gray-200 rounded-lg">
+                      <div className="w-6 h-6 rounded-full bg-gray-800 text-white flex items-center justify-center text-xs font-bold mb-2">
+                        {phase.phase}
+                      </div>
+                      <p className="font-medium text-gray-900 text-sm">{phase.name}</p>
+                      <p className="text-xs text-gray-600 mt-1">{phase.focus}</p>
                     </div>
-                    <p className="font-medium text-gray-900 text-sm">{phase.name}</p>
-                    <p className="text-xs text-gray-600 mt-1">{phase.focus}</p>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
-            </div>
+            )
+          )}
+
+          {/* Deep-findings content (best-effort, from the second Bedrock call -
+              always "Inferred", never "Detected"). */}
+          {assessment.deepFindings?.microservicesCandidates && assessment.deepFindings.microservicesCandidates.length > 0 && (
+            <>
+              <MonolithToServicesDiagram
+                candidates={assessment.deepFindings.microservicesCandidates}
+                monolithLabel={projectData?.data?.name || 'Current Application'}
+              />
+              <MicroservicesCandidatesPanel candidates={assessment.deepFindings.microservicesCandidates} />
+            </>
+          )}
+          {assessment.deepFindings?.codeQualityFindings && assessment.deepFindings.codeQualityFindings.length > 0 && (
+            <CodeQualityFindingsPanel findings={assessment.deepFindings.codeQualityFindings} />
           )}
         </>
       )}
+
+      {/* Deterministic, evidence-based panels - sourced from static repository
+          analysis (GitAnalyzerService), not Bedrock. */}
+      {repositoryInventory && (
+        <>
+          <div className="flex items-center gap-2 mb-3">
+            <h2 className="text-sm font-semibold text-gray-500 uppercase tracking-wide">Repository Evidence</h2>
+            <EvidenceBadge tier="Detected" />
+          </div>
+          <SecurityFindingsPanel findings={repositoryInventory.securityFindings || []} />
+          <ContainerizationChecklist inventory={repositoryInventory} />
+          <DependencyHealthPanel
+            dependencyInventory={repositoryInventory.dependencyInventory}
+            eolFindings={repositoryInventory.eolFindings || []}
+            circularDependencies={repositoryInventory.circularDependencies || []}
+            riskScore={repositoryInventory.dependencyRiskScore ?? 0}
+          />
+        </>
+      )}
+      {analysis?.apiEndpoints && <ApiEndpointsPanel endpoints={analysis.apiEndpoints} />}
 
       {/* Target Architecture */}
       {assessment.targetArchitecture && (

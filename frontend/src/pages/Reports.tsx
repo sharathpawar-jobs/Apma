@@ -1,10 +1,15 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { reportApi } from '../services/api';
 import { FileText, Download, Loader2 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import ArchitectureDiagram from '../components/ArchitectureDiagram';
+import DisclaimerBanner from '../components/assessment/DisclaimerBanner';
+import EvidenceBadge from '../components/assessment/EvidenceBadge';
+import { ASSESSMENT_DISCLAIMER } from '../constants/evidenceLabels';
+import { SEVERITY_COLORS, findingLabel, findingRemediation, findingSeverity } from '../constants/securityFindings';
 
 interface Recommendation {
   id?: string;
@@ -20,6 +25,7 @@ interface Recommendation {
 export default function Reports() {
   const { id } = useParams<{ id: string }>();
   const [isExporting, setIsExporting] = useState(false);
+  const diagramRef = useRef<HTMLDivElement>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ['report', id],
@@ -37,7 +43,7 @@ export default function Reports() {
   const report = data?.data;
   const cost = costResp?.data;
 
-  const handleExportPDF = () => {
+  const handleExportPDF = async () => {
     if (!report) return;
     setIsExporting(true);
     try {
@@ -86,7 +92,14 @@ export default function Reports() {
       doc.setTextColor(100, 116, 139);
       doc.text(`Generated ${new Date().toLocaleString()}`, margin, y);
       doc.setTextColor(0, 0, 0);
-      y += 12;
+      y += 8;
+
+      doc.setFontSize(8);
+      doc.setTextColor(30, 64, 175);
+      const disclaimerLines = doc.splitTextToSize(ASSESSMENT_DISCLAIMER, pageWidth - margin * 2);
+      doc.text(disclaimerLines, margin, y);
+      doc.setTextColor(0, 0, 0);
+      y += disclaimerLines.length * 4 + 8;
 
       // Project Summary
       if (report.project) {
@@ -140,6 +153,53 @@ export default function Reports() {
             headStyles: { fillColor: [30, 64, 175] },
           });
           y = (doc as any).lastAutoTable.finalY + 10;
+        }
+
+        // Deterministic, evidence-based panels (Detected, not Inferred) -
+        // sourced from static repository analysis, not Bedrock.
+        const inventory = a.architecturePattern?.repositoryInventory;
+        if (inventory) {
+          const findings = inventory.securityFindings || [];
+          if (findings.length > 0) {
+            ensureSpace(30);
+            doc.setFontSize(11);
+            doc.setFont('helvetica', 'bold');
+            doc.text('Security Findings (Detected)', margin, y);
+            y += 5;
+            doc.setFont('helvetica', 'normal');
+            autoTable(doc, {
+              startY: y,
+              margin: { left: margin, right: margin },
+              head: [['Severity', 'Finding', 'Location', 'Remediation']],
+              body: findings.map((f: any) => [
+                findingSeverity(f), findingLabel(f.type), `${f.file}:${f.line}`, findingRemediation(f.type),
+              ]),
+              styles: { fontSize: 8 },
+              headStyles: { fillColor: [185, 28, 28] },
+              columnStyles: { 3: { cellWidth: 70 } },
+            });
+            y = (doc as any).lastAutoTable.finalY + 10;
+          }
+
+          const eolFindings = inventory.eolFindings || [];
+          if (eolFindings.length > 0) {
+            ensureSpace(30);
+            doc.setFontSize(11);
+            doc.setFont('helvetica', 'bold');
+            doc.text(`Dependency Analysis - Risk Score: ${inventory.dependencyRiskScore ?? 0}/100 (Detected)`, margin, y);
+            y += 5;
+            doc.setFont('helvetica', 'normal');
+            autoTable(doc, {
+              startY: y,
+              margin: { left: margin, right: margin },
+              head: [['Status', 'Technology', 'Version', 'Detail']],
+              body: eolFindings.map((f: any) => [f.status, f.technology, f.detectedVersion, f.detail]),
+              styles: { fontSize: 8 },
+              headStyles: { fillColor: [217, 119, 6] },
+              columnStyles: { 3: { cellWidth: 70 } },
+            });
+            y = (doc as any).lastAutoTable.finalY + 10;
+          }
         }
       }
 
@@ -265,6 +325,103 @@ export default function Reports() {
           });
           y = (doc as any).lastAutoTable.finalY + 10;
         }
+
+        // Deep-findings content (best-effort, from a second Bedrock call -
+        // Inferred, not Detected). May be absent on older assessments.
+        const deep = asmt.deepFindings;
+        if (deep?.microservicesCandidates?.length > 0) {
+          ensureSpace(30);
+          doc.setFontSize(11);
+          doc.setFont('helvetica', 'bold');
+          doc.text('Microservices Candidate Detail (Inferred)', margin, y);
+          y += 5;
+          doc.setFont('helvetica', 'normal');
+          autoTable(doc, {
+            startY: y,
+            margin: { left: margin, right: margin },
+            head: [['Service', 'Business Capability', 'Coupling', 'Complexity', 'Priority']],
+            body: deep.microservicesCandidates.map((c: any) => [
+              c.name, c.businessCapability, c.couplingLevel, c.complexity, c.migrationPriority,
+            ]),
+            styles: { fontSize: 8 },
+            headStyles: { fillColor: [124, 58, 237] },
+            columnStyles: { 1: { cellWidth: 60 } },
+          });
+          y = (doc as any).lastAutoTable.finalY + 10;
+        }
+
+        if (deep?.codeQualityFindings?.length > 0) {
+          ensureSpace(30);
+          doc.setFontSize(11);
+          doc.setFont('helvetica', 'bold');
+          doc.text('Code Quality Findings (Inferred)', margin, y);
+          y += 5;
+          doc.setFont('helvetica', 'normal');
+          autoTable(doc, {
+            startY: y,
+            margin: { left: margin, right: margin },
+            head: [['Category', 'Location', 'Description', 'Remediation']],
+            body: deep.codeQualityFindings.map((f: any) => [f.category, f.location, f.description, f.remediation]),
+            styles: { fontSize: 8 },
+            headStyles: { fillColor: [37, 99, 235] },
+            columnStyles: { 2: { cellWidth: 50 }, 3: { cellWidth: 50 } },
+          });
+          y = (doc as any).lastAutoTable.finalY + 10;
+        }
+
+        if (deep?.roadmapDetail?.length > 0) {
+          ensureSpace(30);
+          doc.setFontSize(11);
+          doc.setFont('helvetica', 'bold');
+          doc.text('Modernization Roadmap Detail (Inferred)', margin, y);
+          y += 5;
+          doc.setFont('helvetica', 'normal');
+          autoTable(doc, {
+            startY: y,
+            margin: { left: margin, right: margin },
+            head: [['Phase', 'Name', 'Activities', 'Complexity', 'Expected Outcome']],
+            body: deep.roadmapDetail.map((p: any) => [
+              p.phase, p.name, (p.activities || []).join('; '), p.complexity, p.expectedOutcome,
+            ]),
+            styles: { fontSize: 7 },
+            headStyles: { fillColor: [55, 65, 81] },
+            columnStyles: { 2: { cellWidth: 55 }, 4: { cellWidth: 45 } },
+          });
+          y = (doc as any).lastAutoTable.finalY + 10;
+        }
+
+        // Target Architecture Diagram - captured from the same off-screen
+        // ArchitectureDiagram instance rendered below, so the PDF always
+        // matches what the Target Architecture page shows live.
+        if (asmt.targetArchitecture && diagramRef.current) {
+          const images = Array.from(diagramRef.current.querySelectorAll('img'));
+          await Promise.all(images.map((img) => (
+            img.complete ? Promise.resolve() : new Promise((resolve) => {
+              img.onload = resolve;
+              img.onerror = resolve;
+            })
+          )));
+
+          const { default: html2canvas } = await import('html2canvas');
+          const canvas = await html2canvas(diagramRef.current, { scale: 2, backgroundColor: '#ffffff' });
+          const imgData = canvas.toDataURL('image/png');
+
+          doc.addPage();
+          y = 20;
+          heading('Target Architecture Diagram');
+
+          const maxWidthMm = pageWidth - margin * 2;
+          const maxHeightMm = doc.internal.pageSize.getHeight() - y - 15;
+          let imgWidthMm = maxWidthMm;
+          let imgHeightMm = (canvas.height / canvas.width) * imgWidthMm;
+          if (imgHeightMm > maxHeightMm) {
+            imgHeightMm = maxHeightMm;
+            imgWidthMm = (canvas.width / canvas.height) * imgHeightMm;
+          }
+          const xOffset = margin + (maxWidthMm - imgWidthMm) / 2;
+          doc.addImage(imgData, 'PNG', xOffset, y, imgWidthMm, imgHeightMm);
+          y += imgHeightMm + 10;
+        }
       }
 
       // Cost Estimation
@@ -318,6 +475,8 @@ export default function Reports() {
         </div>
       ) : (
         <div className="space-y-6">
+          <DisclaimerBanner />
+
           {/* Project Summary */}
           {report.project && (
             <div className="card p-6">
@@ -397,6 +556,41 @@ export default function Reports() {
                   </div>
                 </div>
               )}
+
+              {(() => {
+                const inventory = (report.analysis.architecturePattern as any)?.repositoryInventory;
+                if (!inventory) return null;
+                const findings = inventory.securityFindings || [];
+                const eolFindings = inventory.eolFindings || [];
+                if (findings.length === 0 && eolFindings.length === 0) return null;
+                return (
+                  <div className="mt-4 pt-4 border-t border-gray-100">
+                    <div className="flex items-center gap-2 mb-2">
+                      <h3 className="text-sm font-semibold text-gray-700">Security & Dependency Findings</h3>
+                      <EvidenceBadge tier="Detected" />
+                    </div>
+                    {findings.length > 0 && (
+                      <div className="space-y-1.5 mb-3">
+                        {findings.map((f: any, i: number) => (
+                          <div key={i} className={`text-xs px-2 py-1 rounded border ${SEVERITY_COLORS[findingSeverity(f)]}`}>
+                            <span className="font-bold">{findingSeverity(f)}</span> - {findingLabel(f.type)} at {f.file}:{f.line} - {findingRemediation(f.type)}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {eolFindings.length > 0 && (
+                      <div className="space-y-1.5">
+                        {eolFindings.map((f: any, i: number) => (
+                          <p key={i} className="text-xs text-gray-600">
+                            <span className="font-bold">{f.status}</span> - {f.technology} {f.detectedVersion}: {f.detail}
+                          </p>
+                        ))}
+                        <p className="text-xs text-gray-500 mt-1">Dependency risk score: {inventory.dependencyRiskScore ?? 0}/100</p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -516,6 +710,30 @@ export default function Reports() {
                   </div>
                 </div>
               )}
+
+              {report.assessment.deepFindings && (
+                <div className="mt-6 pt-6 border-t border-gray-100">
+                  <div className="flex items-center gap-2 mb-3">
+                    <h3 className="text-sm font-semibold text-gray-700">Deep-Dive Findings</h3>
+                    <EvidenceBadge tier="Inferred" />
+                  </div>
+                  <div className="grid grid-cols-3 gap-3 text-center">
+                    <div className="p-2 bg-purple-50 rounded-lg">
+                      <p className="text-lg font-bold text-purple-900">{report.assessment.deepFindings.microservicesCandidates?.length ?? 0}</p>
+                      <p className="text-xs text-purple-600">Microservice candidates detailed</p>
+                    </div>
+                    <div className="p-2 bg-blue-50 rounded-lg">
+                      <p className="text-lg font-bold text-blue-900">{report.assessment.deepFindings.codeQualityFindings?.length ?? 0}</p>
+                      <p className="text-xs text-blue-600">Code quality findings</p>
+                    </div>
+                    <div className="p-2 bg-gray-50 rounded-lg">
+                      <p className="text-lg font-bold text-gray-900">{report.assessment.deepFindings.roadmapDetail?.length ?? 0}</p>
+                      <p className="text-xs text-gray-600">Roadmap phases detailed</p>
+                    </div>
+                  </div>
+                  <p className="text-xs text-gray-400 mt-2">Full detail available on the AI Assessment page and in the exported PDF.</p>
+                </div>
+              )}
             </div>
           )}
 
@@ -545,6 +763,20 @@ export default function Reports() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Off-screen - only exists so handleExportPDF can rasterize it into the
+          PDF via html2canvas. Same component the Target Architecture page uses,
+          so the two never drift out of sync. */}
+      {report?.assessment?.targetArchitecture && (
+        <div style={{ position: 'fixed', top: 0, left: '-99999px', zIndex: -1 }} aria-hidden="true">
+          <div ref={diagramRef}>
+            <ArchitectureDiagram
+              targetArchitecture={report.assessment.targetArchitecture}
+              awsServicesRecommended={report.assessment.detailedFindings?.awsServicesRecommended}
+            />
+          </div>
         </div>
       )}
     </div>

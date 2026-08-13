@@ -26,8 +26,14 @@ spring:
 aws:
   region: us-east-1
   bedrock:
-    model-id: anthropic.claude-3-sonnet-20240229-v1:0
-    max-tokens: 4096
+    # Kept in sync with application.yml's prod values - the old
+    # anthropic.claude-3-sonnet-20240229-v1:0 / max-tokens: 4096 combination
+    # that used to be here is the exact truncation bug already found and
+    # fixed once this session; leaving it stale here would silently
+    # reintroduce it for anyone running with this profile active.
+    model-id: apac.anthropic.claude-3-5-sonnet-20241022-v2:0
+    max-tokens: 8000
+    deep-max-tokens: 6000
     temperature: 0.3
     # In dev, mock responses if no Bedrock access
     mock-enabled: ${BEDROCK_MOCK:false}

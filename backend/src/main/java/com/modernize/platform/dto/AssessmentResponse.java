@@ -29,6 +29,7 @@ public class AssessmentResponse {
     private List<Map<String, Object>> migrationPhases;
     private Map<String, Object> scores;
     private Map<String, Object> detailedFindings;
+    private Map<String, Object> deepFindings;
     private List<RecommendationDto> recommendations;
     private LocalDateTime createdAt;
 
@@ -61,6 +62,7 @@ public class AssessmentResponse {
                 .migrationPhases(assessment.getMigrationPhases())
                 .scores(assessment.getScores())
                 .detailedFindings(assessment.getDetailedFindings())
+                .deepFindings(assessment.getDeepFindings())
                 .recommendations(assessment.getRecommendations().stream()
                         .map(r -> RecommendationDto.builder()
                                 .id(r.getId())

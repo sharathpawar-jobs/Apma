@@ -4,6 +4,9 @@ import { analysisApi, projectApi } from '../services/api';
 import { FileCode, Database, TestTube, Layers, Loader2, RefreshCw, AlertTriangle } from 'lucide-react';
 import type { AnalysisResult, Project } from '../types';
 import { useEffect } from 'react';
+import PipelineProgress from '../components/PipelineProgress';
+import { REPOSITORY_ANALYSIS_STAGES, repositoryAnalysisStageState } from '../constants/pipelineStages';
+import { usePipelineStartTime } from '../hooks/usePipelineTiming';
 
 export default function RepositoryAnalysis() {
   const { id } = useParams<{ id: string }>();
@@ -45,6 +48,9 @@ export default function RepositoryAnalysis() {
 
   const projectStatus = projectData?.data?.status;
   const projectName = projectData?.data?.name;
+  const repositoryUrl = projectData?.data?.repositoryUrl;
+  const isPipelineRunning = !!projectStatus && ['CREATED', 'CLONING', 'ANALYZING'].includes(projectStatus);
+  const startedAt = usePipelineStartTime(id, 'analysis', isPipelineRunning);
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['analysis', id],
@@ -92,16 +98,26 @@ export default function RepositoryAnalysis() {
     );
   }
 
-  if (projectStatus === 'CLONING' || projectStatus === 'ANALYZING' || projectStatus === 'CREATED') {
-    const statusMessage = projectStatus === 'CLONING' ? 'Cloning repository...' :
-                          projectStatus === 'ANALYZING' ? 'Analyzing codebase...' :
-                          'Starting analysis...';
+  if (isPipelineRunning) {
+    const statusLabel = projectStatus === 'CLONING' ? 'Cloning' :
+                         projectStatus === 'ANALYZING' ? 'Analyzing' : 'Starting';
+    const checklist = REPOSITORY_ANALYSIS_STAGES.map((stage) => ({
+      label: stage.label,
+      insight: stage.insight,
+      state: repositoryAnalysisStageState(stage.phase, projectStatus),
+    }));
     return (
-      <div className="flex flex-col items-center justify-center h-64">
-        <Loader2 size={32} className="animate-spin text-aws-blue" />
-        <span className="mt-3 text-gray-600">{statusMessage}</span>
-        {projectName && <span className="mt-1 text-sm text-gray-400">Project: {projectName}</span>}
-      </div>
+      <PipelineProgress
+        projectName={projectName}
+        repositoryUrl={repositoryUrl}
+        statusLabel={statusLabel}
+        stageState="active"
+        checklist={checklist}
+        insights={REPOSITORY_ANALYSIS_STAGES.map((s) => s.insight)}
+        startedAt={startedAt}
+        headline="APMA is analyzing your repository."
+        bodyCopy="This typically finishes in under a minute, but larger repositories can take longer."
+      />
     );
   }
 

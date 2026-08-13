@@ -71,6 +71,14 @@ public class Assessment {
     @Column(name = "detailed_findings", columnDefinition = "jsonb")
     private Map<String, Object> detailedFindings;
 
+    // Output of a second, isolated Bedrock call: per-candidate microservices
+    // detail, structured code-quality findings, and richer per-phase roadmap.
+    // Deliberately best-effort - null when that call fails or hasn't run,
+    // which must never fail the base assessment above.
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "deep_findings", columnDefinition = "jsonb")
+    private Map<String, Object> deepFindings;
+
     @OneToMany(mappedBy = "assessment", cascade = CascadeType.ALL, orphanRemoval = true)
     @Builder.Default
     private List<Recommendation> recommendations = new ArrayList<>();
