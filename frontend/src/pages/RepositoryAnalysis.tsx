@@ -6,7 +6,7 @@ import type { AnalysisResult, Project } from '../types';
 import { useEffect } from 'react';
 import PipelineProgress from '../components/PipelineProgress';
 import { REPOSITORY_ANALYSIS_STAGES, repositoryAnalysisStageState } from '../constants/pipelineStages';
-import { usePipelineStartTime } from '../hooks/usePipelineTiming';
+import { usePipelineStartTime, usePipelineProgress, REPOSITORY_ANALYSIS_PHASES } from '../hooks/usePipelineTiming';
 
 export default function RepositoryAnalysis() {
   const { id } = useParams<{ id: string }>();
@@ -51,6 +51,8 @@ export default function RepositoryAnalysis() {
   const repositoryUrl = projectData?.data?.repositoryUrl;
   const isPipelineRunning = !!projectStatus && ['CREATED', 'CLONING', 'ANALYZING'].includes(projectStatus);
   const startedAt = usePipelineStartTime(id, 'analysis', isPipelineRunning);
+  const { percent: analysisProgressPercent } =
+    usePipelineProgress(startedAt, !isPipelineRunning, REPOSITORY_ANALYSIS_PHASES);
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['analysis', id],
@@ -117,6 +119,12 @@ export default function RepositoryAnalysis() {
         startedAt={startedAt}
         headline="APMA is analyzing your repository."
         bodyCopy="This typically finishes in under a minute, but larger repositories can take longer."
+        progressPercent={analysisProgressPercent}
+        // Real status tells us exactly which of the 2 phases we're in - more
+        // honest than the elapsed-time guess usePipelineProgress falls back
+        // to when there's no ground truth (used for the % bar width only).
+        currentPhaseLabel={projectStatus === 'CLONING' ? 'Cloning Repository' : 'Analyzing Codebase'}
+        phaseNames={REPOSITORY_ANALYSIS_PHASES.map((p) => p.label)}
       />
     );
   }
@@ -126,13 +134,18 @@ export default function RepositoryAnalysis() {
       <div className="card p-12 text-center">
         <AlertTriangle size={48} className="mx-auto text-red-300 mb-4" />
         <h3 className="text-lg font-medium text-red-700 mb-2">Analysis Failed</h3>
-        <p className="text-gray-500 max-w-md mx-auto mb-6">
+        <p className="text-gray-500 max-w-md mx-auto mb-2">
           {projectName && <>Something went wrong processing "{projectName}". </>}
           This usually means the repository URL is unreachable, the repository
           (or the branch you specified) is private without access configured,
           or the branch doesn't exist. Double-check the repository details on
           the project's page, then retry.
         </p>
+        {projectData?.data?.failureReason && (
+          <p className="text-sm text-red-600 font-mono bg-red-50 border border-red-100 rounded-md px-3 py-2 max-w-lg mx-auto mb-6 break-words">
+            {projectData.data.failureReason}
+          </p>
+        )}
         {retryMutation.isError && (
           <p className="text-sm text-red-600 mb-4">Couldn't start a retry. Please try again.</p>
         )}

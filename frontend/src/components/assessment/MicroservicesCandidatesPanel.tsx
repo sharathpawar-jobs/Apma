@@ -29,7 +29,7 @@ export default function MicroservicesCandidatesPanel({ candidates }: { candidate
               <div><span className="text-gray-500">Coupling:</span> <span className="font-medium">{c.couplingLevel}</span></div>
               <div><span className="text-gray-500">Complexity:</span> <span className="font-medium">{c.complexity}</span></div>
             </div>
-            {c.sourcePackages.length > 0 && (
+            {(c.sourcePackages?.length ?? 0) > 0 && (
               <div className="mb-2">
                 <p className="text-xs text-gray-500 mb-1">Suggested packages</p>
                 <div className="flex flex-wrap gap-1">
@@ -37,13 +37,13 @@ export default function MicroservicesCandidatesPanel({ candidates }: { candidate
                 </div>
               </div>
             )}
-            {c.dependencies.length > 0 && (
+            {(c.dependencies?.length ?? 0) > 0 && (
               <p className="text-xs text-gray-600"><span className="text-gray-500">Depends on:</span> {c.dependencies.join(', ')}</p>
             )}
-            {c.apis.length > 0 && (
+            {(c.apis?.length ?? 0) > 0 && (
               <p className="text-xs text-gray-600 mt-1"><span className="text-gray-500">APIs:</span> {c.apis.join(', ')}</p>
             )}
-            {c.databaseDependencies.length > 0 && (
+            {(c.databaseDependencies?.length ?? 0) > 0 && (
               <p className="text-xs text-gray-600 mt-1"><span className="text-gray-500">Data:</span> {c.databaseDependencies.join(', ')}</p>
             )}
           </div>

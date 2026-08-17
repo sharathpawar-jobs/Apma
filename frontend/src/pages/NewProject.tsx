@@ -3,7 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { projectApi } from '../services/api';
 import { useProjectStore } from '../store/projectStore';
-import { GitBranch, Loader2, AlertCircle } from 'lucide-react';
+import { useRole } from '../hooks/useRole';
+import { GitBranch, Loader2, AlertCircle, KeyRound, ChevronDown, ChevronUp } from 'lucide-react';
+import { PLATFORM_OPTIONS, type ComputePlatform } from '../constants/targetPlatform';
 
 const technologies = [
   { value: '', label: 'Auto-detect' },
@@ -19,11 +21,15 @@ export default function NewProject() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const setSelectedProject = useProjectStore((s) => s.setSelectedProject);
+  const { isAdmin } = useRole();
   const [name, setName] = useState('');
   const [repositoryUrl, setRepositoryUrl] = useState('');
   const [branch, setBranch] = useState('');
   const [description, setDescription] = useState('');
   const [sourceTechnology, setSourceTechnology] = useState('');
+  const [targetPlatform, setTargetPlatform] = useState<ComputePlatform>('ECS_FARGATE');
+  const [repositoryToken, setRepositoryToken] = useState('');
+  const [showTokenHelp, setShowTokenHelp] = useState(false);
 
   const createMutation = useMutation({
     mutationFn: () => projectApi.create({
@@ -32,6 +38,8 @@ export default function NewProject() {
       branch: branch.trim() || undefined,
       description,
       sourceTechnology,
+      targetPlatform,
+      repositoryToken: !isAdmin ? (repositoryToken.trim() || undefined) : undefined,
     }),
     onSuccess: (response) => {
       queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -101,6 +109,64 @@ export default function NewProject() {
             </p>
           </div>
 
+          {/* GitHub credential - non-admin users supply their own, admins use the
+              platform's shared access (internal testing only). Never pre-filled -
+              this field is write-only; APMA never displays a stored token back. */}
+          {isAdmin ? (
+            <p className="text-xs text-gray-500 -mt-2">
+              Using the platform's configured GitHub access for this project (admin account).
+            </p>
+          ) : (
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center gap-1.5">
+                <KeyRound size={14} className="text-gray-400" /> GitHub Personal Access Token
+              </label>
+              <input
+                type="password"
+                autoComplete="off"
+                value={repositoryToken}
+                onChange={(e) => setRepositoryToken(e.target.value)}
+                placeholder="Required for private repositories - leave blank for public repositories"
+                className="input-field"
+              />
+              <p className="mt-1 text-xs text-gray-500">
+                Stored encrypted and used only to clone this repository - never shown again, never shared
+                with other projects.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowTokenHelp(!showTokenHelp)}
+                className="text-xs text-aws-blue mt-1.5 flex items-center gap-1 hover:underline"
+              >
+                {showTokenHelp ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                How do I get a token?
+              </button>
+              {showTokenHelp && (
+                <div className="mt-2 p-3 bg-blue-50 border border-blue-100 rounded-md text-xs text-blue-900 space-y-1">
+                  <p>
+                    On GitHub: Settings &rarr; Developer settings &rarr; Personal access tokens &rarr;
+                    Fine-grained tokens &rarr; Generate new token.
+                  </p>
+                  <ul className="list-disc list-inside space-y-0.5">
+                    <li>Repository access: "Only select repositories" &mdash; choose just this one</li>
+                    <li>Permissions: Repository &rarr; Contents &rarr; Read-only</li>
+                    <li>Set an expiration date</li>
+                  </ul>
+                  <p>
+                    <a
+                      href="https://github.com/settings/personal-access-tokens/new"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline"
+                    >
+                      Create a token on GitHub &rarr;
+                    </a>
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Branch */}
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Branch</label>
@@ -129,6 +195,26 @@ export default function NewProject() {
             </select>
             <p className="mt-1 text-xs text-gray-500">
               Select the primary technology or leave as auto-detect
+            </p>
+          </div>
+
+          {/* Target Platform */}
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Target AWS Compute Platform</label>
+            <select
+              value={targetPlatform}
+              onChange={(e) => setTargetPlatform(e.target.value as ComputePlatform)}
+              className="input-field"
+            >
+              {PLATFORM_OPTIONS.map((platform) => (
+                <option key={platform.value} value={platform.value}>
+                  {platform.label}{platform.value === 'ECS_FARGATE' ? ' — recommended default' : ''}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-xs text-gray-500">
+              Drives the terminology and layout used throughout the assessment, target architecture,
+              and modernization map for this project.
             </p>
           </div>
 

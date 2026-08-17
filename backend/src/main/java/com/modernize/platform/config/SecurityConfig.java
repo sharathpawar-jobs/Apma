@@ -31,13 +31,15 @@ public class SecurityConfig {
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(
-                    "/api-docs/**",
-                    "/swagger-ui/**",
-                    "/swagger-ui.html",
                     "/actuator/health",
                     "/actuator/info",
                     "/api/v1/auth/**"
                 ).permitAll()
+                // API documentation is an internal/ops concern, not something
+                // regular users need - restricted to ADMIN rather than left
+                // public (it was previously permitAll(), reachable with no
+                // authentication at all).
+                .requestMatchers("/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").hasRole("ADMIN")
                 .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                 .anyRequest().authenticated()
             )

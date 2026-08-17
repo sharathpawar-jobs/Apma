@@ -15,7 +15,7 @@ const STATUS_COLORS: Record<EolFinding['status'], string> = {
 };
 
 interface Props {
-  dependencyInventory: DependencyInventory;
+  dependencyInventory: DependencyInventory | null | undefined;
   eolFindings: EolFinding[];
   circularDependencies: CircularDependency[];
   riskScore: number;
@@ -23,9 +23,15 @@ interface Props {
 
 export default function DependencyHealthPanel({ dependencyInventory, eolFindings, circularDependencies, riskScore }: Props) {
   const [showAllDeps, setShowAllDeps] = useState(false);
+  // Defensive against older analyses that predate this field, regardless of
+  // what the caller passes - this is the second of two independent guards
+  // for the exact bug that used to blank the whole page on that data shape.
+  const maven = dependencyInventory?.maven || [];
+  const npm = dependencyInventory?.npm || [];
+  const parseErrors = dependencyInventory?.parseErrors || [];
   const allDeps = [
-    ...dependencyInventory.maven.map((d) => ({ name: `${d.groupId}:${d.artifactId}`, version: d.version, source: 'Maven' })),
-    ...dependencyInventory.npm.map((d) => ({ name: d.name, version: d.version, source: `npm (${d.type})` })),
+    ...maven.map((d) => ({ name: `${d.groupId}:${d.artifactId}`, version: d.version, source: 'Maven' })),
+    ...npm.map((d) => ({ name: d.name, version: d.version, source: `npm (${d.type})` })),
   ];
   const visibleDeps = showAllDeps ? allDeps : allDeps.slice(0, 15);
 
@@ -44,9 +50,9 @@ export default function DependencyHealthPanel({ dependencyInventory, eolFindings
         small curated reference list, not a live vulnerability feed.
       </p>
 
-      {dependencyInventory.parseErrors.length > 0 && (
+      {parseErrors.length > 0 && (
         <div className="mb-4 p-2 bg-gray-50 border border-gray-200 rounded text-xs text-gray-600">
-          {dependencyInventory.parseErrors.join('; ')}
+          {parseErrors.join('; ')}
         </div>
       )}
 

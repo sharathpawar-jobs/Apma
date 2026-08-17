@@ -1,7 +1,8 @@
 import { Suspense, lazy } from 'react';
-import { Routes, Route } from 'react-router-dom';
+import { Routes, Route, useLocation } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import Layout from './components/Layout';
+import ErrorBoundary from './components/ErrorBoundary';
 import Login from './pages/Login';
 import Signup from './pages/Signup';
 import ForgotPassword from './pages/ForgotPassword';
@@ -30,6 +31,31 @@ function PageFallback() {
   );
 }
 
+// Keyed by the current path so navigating to a different page remounts the
+// boundary (clearing any prior error) instead of getting stuck showing the
+// fallback for a page that isn't actually broken.
+function PageContent() {
+  const location = useLocation();
+  return (
+    <ErrorBoundary key={location.pathname}>
+      <Suspense fallback={<PageFallback />}>
+        <Routes>
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/projects/new" element={<NewProject />} />
+          <Route path="/projects/:id/analysis" element={<RepositoryAnalysis />} />
+          <Route path="/projects/:id/assessment" element={<AIAssessment />} />
+          <Route path="/projects/:id/infrastructure" element={<Infrastructure />} />
+          <Route path="/projects/:id/architecture" element={<TargetArchitecture />} />
+          <Route path="/projects/:id/reports" element={<Reports />} />
+          <Route path="/projects/:id/cost-estimation" element={<CostEstimation />} />
+          <Route path="/projects/:id/migration-guide" element={<MigrationGuide />} />
+          <Route path="/health" element={<Health />} />
+        </Routes>
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
 export default function App() {
   return (
     <Routes>
@@ -42,20 +68,7 @@ export default function App() {
         element={
           <ProtectedRoute>
             <Layout>
-              <Suspense fallback={<PageFallback />}>
-                <Routes>
-                  <Route path="/" element={<Dashboard />} />
-                  <Route path="/projects/new" element={<NewProject />} />
-                  <Route path="/projects/:id/analysis" element={<RepositoryAnalysis />} />
-                  <Route path="/projects/:id/assessment" element={<AIAssessment />} />
-                  <Route path="/projects/:id/infrastructure" element={<Infrastructure />} />
-                  <Route path="/projects/:id/architecture" element={<TargetArchitecture />} />
-                  <Route path="/projects/:id/reports" element={<Reports />} />
-                  <Route path="/projects/:id/cost-estimation" element={<CostEstimation />} />
-                  <Route path="/projects/:id/migration-guide" element={<MigrationGuide />} />
-                  <Route path="/health" element={<Health />} />
-                </Routes>
-              </Suspense>
+              <PageContent />
             </Layout>
           </ProtectedRoute>
         }

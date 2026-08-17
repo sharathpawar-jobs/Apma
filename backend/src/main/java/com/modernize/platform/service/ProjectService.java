@@ -5,6 +5,7 @@ import com.modernize.platform.dto.ProjectResponse;
 import com.modernize.platform.exception.ResourceNotFoundException;
 import com.modernize.platform.model.Project;
 import com.modernize.platform.repository.ProjectRepository;
+import com.modernize.platform.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -24,6 +25,8 @@ public class ProjectService {
     private final ProjectRepository projectRepository;
     private final GitAnalyzerService gitAnalyzerService;
     private final ProjectAccessService projectAccessService;
+    private final SecurityUtils securityUtils;
+    private final CredentialEncryptionService credentialEncryptionService;
 
     @Transactional
     public ProjectResponse createProject(ProjectRequest request) {
@@ -35,6 +38,17 @@ public class ProjectService {
                 ? request.getBranch().trim()
                 : null;
 
+        // Decided synchronously here (not inside the later @Async clone) because
+        // SecurityContext isn't available on the async thread - see
+        // GitAnalyzerService.cloneRepository for how this is consumed. Admins
+        // (internal testing) use the platform's shared GITHUB_TOKEN; everyone
+        // else must supply their own PAT for private repos - never falls back
+        // to the shared token, so one tenant's leak can't expose another's repo.
+        boolean useSharedCredential = securityUtils.isAdmin();
+        String encryptedToken = (!useSharedCredential && request.getRepositoryToken() != null && !request.getRepositoryToken().isBlank())
+                ? credentialEncryptionService.encrypt(request.getRepositoryToken().trim())
+                : null;
+
         Project project = Project.builder()
                 .name(request.getName())
                 .description(request.getDescription())
@@ -44,6 +58,11 @@ public class ProjectService {
                 .sourceTechnology(request.getSourceTechnology() != null && !request.getSourceTechnology().isBlank()
                         ? Project.SourceTechnology.valueOf(request.getSourceTechnology().trim().toUpperCase().replace(" ", "_").replace("-", "_"))
                         : null)
+                .targetPlatform(request.getTargetPlatform() != null && !request.getTargetPlatform().isBlank()
+                        ? Project.ComputePlatform.valueOf(request.getTargetPlatform().trim().toUpperCase().replace(" ", "_").replace("-", "_"))
+                        : Project.ComputePlatform.ECS_FARGATE)
+                .useSharedCredential(useSharedCredential)
+                .repositoryTokenEncrypted(encryptedToken)
                 .build();
 
         projectAccessService.setProjectOwner(project);
@@ -84,6 +103,17 @@ public class ProjectService {
 
         if (request.getName() != null) project.setName(request.getName());
         if (request.getDescription() != null) project.setDescription(request.getDescription());
+        if (request.getTargetPlatform() != null && !request.getTargetPlatform().isBlank()) {
+            project.setTargetPlatform(Project.ComputePlatform.valueOf(
+                    request.getTargetPlatform().trim().toUpperCase().replace(" ", "_").replace("-", "_")));
+        }
+        // Blank/null means "leave the stored credential unchanged" - only a
+        // non-blank value rotates it. Admin-owned projects ignore this (they
+        // use the shared token regardless of what's stored here).
+        if (!Boolean.TRUE.equals(project.getUseSharedCredential())
+                && request.getRepositoryToken() != null && !request.getRepositoryToken().isBlank()) {
+            project.setRepositoryTokenEncrypted(credentialEncryptionService.encrypt(request.getRepositoryToken().trim()));
+        }
 
         return ProjectResponse.fromEntity(projectRepository.save(project));
     }

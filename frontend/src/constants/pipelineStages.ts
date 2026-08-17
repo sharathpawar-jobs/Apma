@@ -31,6 +31,19 @@ export const AI_ASSESSMENT_STAGES: StageDefinition[] = [
   { label: 'Final Assessment Generation', insight: 'Compiles findings into the executive dashboard, roadmap, and detailed report.' },
 ];
 
+// Groups the 15 detailed stages above under the 7 named phases users see as
+// the progress bar's current-phase label - a display layer only, the 15-item
+// detail checklist itself is unchanged.
+export const AI_ASSESSMENT_PHASE_GROUPS: { phase: string; stageIndices: number[] }[] = [
+  { phase: 'Repository Analysis', stageIndices: [0, 1] },
+  { phase: 'Code Analysis', stageIndices: [2, 3] },
+  { phase: 'Architecture Analysis', stageIndices: [4, 5, 6] },
+  { phase: 'Modernization Assessment', stageIndices: [7, 8] },
+  { phase: 'AWS Service Mapping', stageIndices: [9, 10, 11, 12] },
+  { phase: 'Recommendation Generation', stageIndices: [13] },
+  { phase: 'Finalizing Results', stageIndices: [14] },
+];
+
 export interface RepositoryAnalysisStage extends StageDefinition {
   // Which real, backend-observable phase this item belongs to - CLONING vs
   // ANALYZING are genuinely distinct ProjectStatus values, so (unlike the

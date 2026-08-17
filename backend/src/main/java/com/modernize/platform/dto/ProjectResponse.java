@@ -22,6 +22,11 @@ public class ProjectResponse {
     private String branch;
     private String status;
     private String sourceTechnology;
+    private String targetPlatform;
+    private String failureReason;
+    private java.time.LocalDateTime terraformGeneratedAt;
+    private Integer terraformResourceCount;
+    private Boolean terraformValidated;
     private String ownerId;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
@@ -36,6 +41,11 @@ public class ProjectResponse {
                 .status(project.getStatus().name())
                 .sourceTechnology(project.getSourceTechnology() != null
                         ? project.getSourceTechnology().name() : null)
+                .targetPlatform(project.getTargetPlatform().name())
+                .failureReason(project.getFailureReason())
+                .terraformGeneratedAt(project.getTerraformGeneratedAt())
+                .terraformResourceCount(project.getTerraformResourceCount())
+                .terraformValidated(project.getTerraformValidated())
                 .ownerId(project.getOwnerId())
                 .createdAt(project.getCreatedAt())
                 .updatedAt(project.getUpdatedAt())

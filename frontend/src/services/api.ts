@@ -36,9 +36,13 @@ api.interceptors.response.use(
 export const projectApi = {
   getAll: () => api.get('/projects'),
   getById: (id: string) => api.get(`/projects/${id}`),
-  create: (data: { name: string; repositoryUrl: string; branch?: string; description?: string; sourceTechnology?: string }) =>
+  create: (data: { name: string; repositoryUrl: string; branch?: string; description?: string; sourceTechnology?: string; targetPlatform?: string; repositoryToken?: string }) =>
     api.post('/projects', data),
-  update: (id: string, data: Partial<{ name: string; description: string }>) =>
+  // Backend validates name/repositoryUrl as required on the shared update
+  // endpoint, so callers that only want to change one field (e.g. Infrastructure.tsx
+  // changing targetPlatform) must pass the project's current full values through.
+  // repositoryToken: omit/blank to leave the stored credential unchanged.
+  update: (id: string, data: { name: string; repositoryUrl: string; branch?: string; description?: string; sourceTechnology?: string; targetPlatform?: string; repositoryToken?: string }) =>
     api.put(`/projects/${id}`, data),
   delete: (id: string) => api.delete(`/projects/${id}`),
 };

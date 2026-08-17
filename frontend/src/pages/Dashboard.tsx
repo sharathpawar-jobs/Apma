@@ -16,6 +16,7 @@ interface Project {
   status: string;
   sourceTechnology: string;
   repositoryUrl: string;
+  terraformGeneratedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -27,8 +28,6 @@ const statusConfig: Record<string, { color: string; icon: any; label: string }> 
   ANALYZED: { color: 'bg-indigo-100 text-indigo-700', icon: FolderKanban, label: 'Analyzed' },
   ASSESSING: { color: 'bg-purple-100 text-purple-700', icon: Brain, label: 'Assessing' },
   ASSESSED: { color: 'bg-green-100 text-green-700', icon: CheckCircle2, label: 'Assessed' },
-  DEPLOYING: { color: 'bg-orange-100 text-orange-700', icon: Rocket, label: 'Deploying' },
-  DEPLOYED: { color: 'bg-emerald-100 text-emerald-700', icon: Rocket, label: 'Deployed' },
   FAILED: { color: 'bg-red-100 text-red-700', icon: AlertTriangle, label: 'Failed' },
 };
 
@@ -58,7 +57,7 @@ export default function Dashboard() {
 
   const handleDelete = (e: React.MouseEvent, project: Project) => {
     e.stopPropagation();
-    if (window.confirm(`Delete "${project.name}"? This permanently removes its analysis, assessment, and deployment history. This can't be undone.`)) {
+    if (window.confirm(`Delete "${project.name}"? This permanently removes its analysis, assessment, and generated Terraform package. This can't be undone.`)) {
       deleteMutation.mutate(project.id);
     }
   };
@@ -66,13 +65,16 @@ export default function Dashboard() {
   const stats = {
     total: projects.length,
     assessed: projects.filter(p => p.status === 'ASSESSED').length,
-    deployed: projects.filter(p => p.status === 'DEPLOYED').length,
+    // Real, not simulated: counts projects that have actually generated a
+    // Terraform Deployment-Ready Package (see Infrastructure.tsx) - APMA
+    // never deploys, so this is never a "deployed" count.
+    deploymentReady: projects.filter(p => !!p.terraformGeneratedAt).length,
     failed: projects.filter(p => p.status === 'FAILED').length,
   };
 
   const handleProjectClick = (project: Project) => {
     setSelectedProject(project.id);
-    if (project.status === 'ASSESSED' || project.status === 'DEPLOYED') {
+    if (project.status === 'ASSESSED') {
       navigate(`/projects/${project.id}/assessment`);
     } else {
       navigate(`/projects/${project.id}/analysis`);
@@ -126,8 +128,8 @@ export default function Dashboard() {
         <div className="card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-xs text-gray-500 uppercase font-medium">Deployed</p>
-              <p className="text-2xl font-bold text-emerald-600 mt-1">{stats.deployed}</p>
+              <p className="text-xs text-gray-500 uppercase font-medium">Deployment-Ready</p>
+              <p className="text-2xl font-bold text-emerald-600 mt-1">{stats.deploymentReady}</p>
             </div>
             <Rocket size={24} className="text-emerald-400" />
           </div>

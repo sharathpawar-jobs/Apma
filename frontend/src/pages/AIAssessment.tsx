@@ -3,40 +3,23 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { assessmentApi, analysisApi, projectApi } from '../services/api';
 import { Brain, Shield, Clock, TrendingUp, Loader2, Zap, AlertTriangle, RefreshCw, Sparkles, Boxes, Network, CheckCircle2, ArrowRight } from 'lucide-react';
-import type { Assessment, ExecutiveScores } from '../types';
+import type { Assessment } from '../types';
 import PipelineProgress from '../components/PipelineProgress';
-import { AI_ASSESSMENT_STAGES } from '../constants/pipelineStages';
-import { usePipelineStartTime } from '../hooks/usePipelineTiming';
+import { AI_ASSESSMENT_STAGES, AI_ASSESSMENT_PHASE_GROUPS } from '../constants/pipelineStages';
+import { usePipelineStartTime, usePipelineProgress } from '../hooks/usePipelineTiming';
+import { platformMeta } from '../constants/targetPlatform';
 import SecurityFindingsPanel from '../components/assessment/SecurityFindingsPanel';
 import ContainerizationChecklist from '../components/assessment/ContainerizationChecklist';
 import ApiEndpointsPanel from '../components/assessment/ApiEndpointsPanel';
 import DependencyHealthPanel from '../components/assessment/DependencyHealthPanel';
 import MonolithToServicesDiagram from '../components/assessment/MonolithToServicesDiagram';
+import ModernizationMap from '../components/assessment/ModernizationMap';
 import MicroservicesCandidatesPanel from '../components/assessment/MicroservicesCandidatesPanel';
 import CodeQualityFindingsPanel from '../components/assessment/CodeQualityFindingsPanel';
 import RoadmapDetailPanel from '../components/assessment/RoadmapDetailPanel';
 import DisclaimerBanner from '../components/assessment/DisclaimerBanner';
 import EvidenceBadge from '../components/assessment/EvidenceBadge';
-
-const scoreLabels: Record<keyof ExecutiveScores, string> = {
-  overallModernizationScore: 'Overall',
-  microservicesReadiness: 'Microservices',
-  containerizationReadiness: 'Containerization',
-  kubernetesReadiness: 'Kubernetes',
-  securityScore: 'Security',
-  codeQualityScore: 'Code Quality',
-  devOpsReadiness: 'DevOps',
-  iacReadiness: 'IaC',
-  cloudNativeReadiness: 'Cloud-Native',
-  dependencyHealthScore: 'Dependency Health',
-  apiMaturityScore: 'API Maturity',
-};
-
-function scoreColor(score: number): string {
-  if (score >= 70) return 'text-green-600 bg-green-50 border-green-200';
-  if (score >= 40) return 'text-yellow-600 bg-yellow-50 border-yellow-200';
-  return 'text-red-600 bg-red-50 border-red-200';
-}
+import ExecutiveDashboardCharts from '../components/assessment/ExecutiveDashboardCharts';
 
 const strategyLabels: Record<string, string> = {
   REHOST: 'Rehost (Lift & Shift)',
@@ -118,6 +101,8 @@ export default function AIAssessment() {
   const assessment: Assessment | null = data?.data || null;
   const isAssessing = !assessment && projectStatus === 'ASSESSING';
   const startedAt = usePipelineStartTime(id, 'assessment', isAssessing);
+  const { percent: assessmentProgressPercent, currentPhaseLabel: assessmentPhaseLabel } =
+    usePipelineProgress(startedAt, !isAssessing);
 
   // Track whether we actually observed this assessment go from in-progress
   // to complete this session, so the completion banner only shows for that
@@ -152,10 +137,15 @@ export default function AIAssessment() {
       <div className="card p-12 text-center">
         <AlertTriangle size={48} className="mx-auto text-red-300 mb-4" />
         <h3 className="text-lg font-medium text-red-700 mb-2">Assessment Failed</h3>
-        <p className="text-gray-500 max-w-md mx-auto mb-6">
+        <p className="text-gray-500 max-w-md mx-auto mb-2">
           The pipeline failed before an assessment could be generated. Retrying
           re-runs analysis and assessment from the start.
         </p>
+        {projectData?.data?.failureReason && (
+          <p className="text-sm text-red-600 font-mono bg-red-50 border border-red-100 rounded-md px-3 py-2 max-w-lg mx-auto mb-6 break-words">
+            {projectData.data.failureReason}
+          </p>
+        )}
         {retryMutation.isError && (
           <p className="text-sm text-red-600 mb-4">Couldn't start a retry. Please try again.</p>
         )}
@@ -204,6 +194,9 @@ export default function AIAssessment() {
         startedAt={startedAt}
         headline="APMA is analyzing your application."
         bodyCopy="The assessment may take a few minutes depending on repository size and complexity."
+        progressPercent={assessmentProgressPercent}
+        currentPhaseLabel={assessmentPhaseLabel}
+        phaseNames={AI_ASSESSMENT_PHASE_GROUPS.map((g) => g.phase)}
       />
     );
   }
@@ -305,31 +298,38 @@ export default function AIAssessment() {
         <p className="text-gray-700 leading-relaxed">{assessment.summary}</p>
       </div>
 
-      {/* Executive Dashboard Scores */}
+      {/* Executive Dashboard */}
       {assessment.scores && (
-        <div className="card p-6 mb-6">
+        <div className="mb-6">
           <h2 className="text-lg font-semibold mb-4">Executive Dashboard</h2>
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-            {(Object.keys(scoreLabels) as (keyof ExecutiveScores)[]).map((key) => {
-              const value = assessment.scores![key];
-              // Older assessments predate dependencyHealthScore/apiMaturityScore -
-              // skip the tile rather than showing a blank/undefined score.
-              if (value == null) return null;
-              return (
-                <div key={key} className={`p-3 rounded-lg border text-center ${scoreColor(value)}`}>
-                  <p className="text-2xl font-bold">{value}</p>
-                  <p className="text-xs font-medium mt-1">{scoreLabels[key]}</p>
-                </div>
-              );
-            })}
-          </div>
+          <ExecutiveDashboardCharts
+            scores={assessment.scores}
+            detailedFindings={assessment.detailedFindings}
+            deepFindings={assessment.deepFindings}
+            analysis={analysis}
+            targetPlatform={projectData?.data?.targetPlatform || 'ECS_FARGATE'}
+          />
         </div>
       )}
 
       {/* Detailed Findings */}
       {assessment.detailedFindings && (
         <>
-          <div className="flex items-center gap-2 mb-3">
+          <div id="modernization-map-section">
+            <ModernizationMap
+              monolithLabel={projectData?.data?.name || 'Current Application'}
+              componentCount={repositoryInventory?.classCount}
+              candidateCount={
+                assessment.deepFindings?.microservicesCandidates?.length
+                ?? assessment.detailedFindings.microservicesDecomposition?.candidateServices?.length
+                ?? 0
+              }
+              targetPlatform={projectData?.data?.targetPlatform || 'ECS_FARGATE'}
+              awsServicesRecommended={assessment.detailedFindings.awsServicesRecommended || []}
+              targetArchitecture={assessment.targetArchitecture}
+            />
+          </div>
+          <div id="ai-generated-insights" className="flex items-center gap-2 mb-3">
             <h2 className="text-sm font-semibold text-gray-500 uppercase tracking-wide">AI-Generated Insights</h2>
             <EvidenceBadge tier="Inferred" />
           </div>
@@ -369,7 +369,7 @@ export default function AIAssessment() {
             {assessment.detailedFindings.kubernetesAssessment && (
               <div className="card p-5">
                 <h3 className="font-semibold text-gray-900 mb-2">
-                  Kubernetes / Orchestration &mdash; <span className="text-aws-blue">{assessment.detailedFindings.kubernetesAssessment.recommendation.replace(/_/g, ' ')}</span>
+                  {platformMeta(projectData?.data?.targetPlatform).orchestrationPanelHeading}
                 </h3>
                 <p className="text-sm text-gray-700">{assessment.detailedFindings.kubernetesAssessment.reasoning}</p>
               </div>
@@ -410,7 +410,7 @@ export default function AIAssessment() {
 
           {/* Technical Risks */}
           {assessment.detailedFindings.technicalRisks && (
-            <div className="card p-6 mb-6">
+            <div id="technical-risks-section" className="card p-6 mb-6">
               <h2 className="text-lg font-semibold mb-4">Technical Risks</h2>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {(['high', 'medium', 'low'] as const).map((tier) => {
@@ -479,7 +479,9 @@ export default function AIAssessment() {
                 candidates={assessment.deepFindings.microservicesCandidates}
                 monolithLabel={projectData?.data?.name || 'Current Application'}
               />
-              <MicroservicesCandidatesPanel candidates={assessment.deepFindings.microservicesCandidates} />
+              <div id="microservices-candidates-section">
+                <MicroservicesCandidatesPanel candidates={assessment.deepFindings.microservicesCandidates} />
+              </div>
             </>
           )}
           {assessment.deepFindings?.codeQualityFindings && assessment.deepFindings.codeQualityFindings.length > 0 && (
@@ -492,14 +494,14 @@ export default function AIAssessment() {
           analysis (GitAnalyzerService), not Bedrock. */}
       {repositoryInventory && (
         <>
-          <div className="flex items-center gap-2 mb-3">
+          <div id="repository-evidence" className="flex items-center gap-2 mb-3">
             <h2 className="text-sm font-semibold text-gray-500 uppercase tracking-wide">Repository Evidence</h2>
             <EvidenceBadge tier="Detected" />
           </div>
           <SecurityFindingsPanel findings={repositoryInventory.securityFindings || []} />
           <ContainerizationChecklist inventory={repositoryInventory} />
           <DependencyHealthPanel
-            dependencyInventory={repositoryInventory.dependencyInventory}
+            dependencyInventory={repositoryInventory.dependencyInventory || { maven: [], npm: [], parseErrors: [] }}
             eolFindings={repositoryInventory.eolFindings || []}
             circularDependencies={repositoryInventory.circularDependencies || []}
             riskScore={repositoryInventory.dependencyRiskScore ?? 0}

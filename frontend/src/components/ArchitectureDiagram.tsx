@@ -1,5 +1,7 @@
-import { Globe, ArrowDown } from 'lucide-react';
+import { Globe, ArrowDown, DoorOpen, Shuffle, Boxes, Waypoints, KeyRound, AlertTriangle } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import type { ComputePlatform } from '../constants/targetPlatform';
+import { platformMeta } from '../constants/targetPlatform';
 
 import cloudfrontIcon from '../assets/aws-icons/CloudFront.svg';
 import albIcon from '../assets/aws-icons/ALB.svg';
@@ -23,6 +25,7 @@ import comprehendIcon from '../assets/aws-icons/Comprehend.svg';
 import transcribeIcon from '../assets/aws-icons/Transcribe.svg';
 import regionIcon from '../assets/aws-icons/Region.svg';
 import vpcIcon from '../assets/aws-icons/VPC.svg';
+import publicSubnetIcon from '../assets/aws-icons/PublicSubnet.svg';
 import privateSubnetIcon from '../assets/aws-icons/PrivateSubnet.svg';
 
 interface Node {
@@ -52,11 +55,12 @@ function NodeBadge({ node }: { node: Node }) {
   );
 }
 
-function BoundaryLabel({ img, text, colorClass }: { img: string; text: string; colorClass: string }) {
+function BoundaryLabel({ img, text, colorClass, annotation }: { img: string; text: string; colorClass: string; annotation?: string }) {
   return (
     <div className="flex items-center gap-2 mb-4">
       <img src={img} alt="" className="w-6 h-6 rounded" />
       <span className={`text-xs font-semibold uppercase tracking-wider ${colorClass}`}>{text}</span>
+      {annotation && <span className="text-[10px] text-gray-400 normal-case">· {annotation}</span>}
     </div>
   );
 }
@@ -68,7 +72,7 @@ const Arrow = () => <ArrowDown size={18} className="text-gray-300" />;
 // recommended them - see AIAssessmentService.KNOWN_AWS_SERVICES on the
 // backend for the full enum this is a superset of (the fixed core isn't
 // listed here since it already has dedicated nodes in the diagram).
-const ADDITIONAL_SERVICE_META: Record<string, { img: string; label: string; sublabel: string }> = {
+const ADDITIONAL_SERVICE_META: Record<string, { img?: string; icon?: LucideIcon; label: string; sublabel: string }> = {
   SQS: { img: sqsIcon, label: 'SQS', sublabel: 'Message queue' },
   SNS: { img: snsIcon, label: 'SNS', sublabel: 'Notifications' },
   EVENTBRIDGE: { img: eventBridgeIcon, label: 'EventBridge', sublabel: 'Event bus' },
@@ -86,13 +90,19 @@ const ADDITIONAL_SERVICE_META: Record<string, { img: string; label: string; subl
 export interface ArchitectureDiagramProps {
   targetArchitecture?: Record<string, string>;
   awsServicesRecommended?: string[];
+  targetPlatform: ComputePlatform;
 }
 
 // Shared between the Target Architecture page and the Reports PDF export
 // (captured off-screen via html2canvas) - single source of truth so the two
-// never drift.
-export default function ArchitectureDiagram({ targetArchitecture, awsServicesRecommended }: ArchitectureDiagramProps) {
+// never drift. Platform-driven: the compute node, entry point (ALB vs API
+// Gateway), and orchestration terminology all branch off targetPlatform
+// (constants/targetPlatform.ts) rather than being hardcoded to ECS, which is
+// what previously leaked "ECS Fargate" into every diagram regardless of the
+// project's actual selected platform.
+export default function ArchitectureDiagram({ targetArchitecture, awsServicesRecommended, targetPlatform }: ArchitectureDiagramProps) {
   const ta = targetArchitecture || {};
+  const platform = platformMeta(targetPlatform);
   // Matches the default in TerraformService (aws.region, default ap-south-1) unless
   // this specific assessment's target architecture overrides it.
   const region = ta.region || 'ap-south-1';
@@ -104,12 +114,31 @@ export default function ArchitectureDiagram({ targetArchitecture, awsServicesRec
   const hasWaf = additionalServices.includes('WAF');
   const otherAdditionalServices = additionalServices.filter((key) => key !== 'WAF');
 
+  const computeNode: Node = targetPlatform === 'EKS'
+    ? { icon: Boxes, bg: 'bg-blue-600', label: platform.computeLabel, sublabel: ta.compute || platform.computeSublabel }
+    : targetPlatform === 'LAMBDA'
+    ? { img: lambdaIcon, label: platform.computeLabel, sublabel: ta.compute || platform.computeSublabel }
+    : { img: fargateIcon, label: platform.computeLabel, sublabel: ta.compute || platform.computeSublabel };
+
   return (
     <div>
+      {!platform.terraformAutomated && (
+        <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-md flex items-start gap-2 text-sm text-amber-800">
+          <AlertTriangle size={16} className="flex-shrink-0 mt-0.5" />
+          <span>
+            This diagram shows the intended {platform.label} target design. Automated Terraform generation
+            for {platform.shortLabel} isn't available yet - see the Infrastructure page for what's actually
+            provisioned today.
+          </span>
+        </div>
+      )}
+
       {/* Diagram */}
       <div className="card p-8 mb-6 overflow-x-auto">
-        <div className="flex flex-col items-center gap-3 min-w-[760px]">
+        <div className="flex flex-col items-center gap-3 min-w-[820px]">
           <NodeBadge node={{ icon: Globe, label: 'Users', bg: 'bg-gray-500' }} />
+          <Arrow />
+          <NodeBadge node={{ icon: Globe, bg: 'bg-indigo-500', label: 'Route 53', sublabel: 'DNS' }} />
           <Arrow />
           <NodeBadge node={{ img: cloudfrontIcon, label: 'CloudFront', sublabel: ta.cdn || 'Global edge CDN' }} />
           <Arrow />
@@ -124,48 +153,73 @@ export default function ArchitectureDiagram({ targetArchitecture, awsServicesRec
           <div className="border-2 border-dashed border-teal-600 rounded-2xl p-6 w-full">
             <BoundaryLabel img={regionIcon} text={`AWS Region · ${region}`} colorClass="text-teal-700" />
 
-            <div className="flex flex-col items-center gap-3">
-              <NodeBadge node={{ img: albIcon, label: 'ALB', sublabel: 'Public subnets · multi-AZ' }} />
+            {/* VPC boundary */}
+            <div className="border-2 border-dashed border-purple-400 rounded-2xl p-5 w-full">
+              <BoundaryLabel img={vpcIcon} text="Virtual Private Cloud" colorClass="text-purple-700" />
+
+              {/* Public subnet - entry point (ALB or API Gateway), IGW, NAT Gateway */}
+              <div className="border-2 border-dashed border-emerald-400 rounded-xl p-4 mb-4">
+                <div className="flex items-center gap-1.5 mb-3">
+                  <img src={publicSubnetIcon} alt="" className="w-5 h-5 rounded" />
+                  <span className="text-[10px] font-semibold text-emerald-700 uppercase tracking-wider">
+                    Public Subnets · Multi-AZ
+                  </span>
+                </div>
+                <div className="flex items-center justify-center gap-8 flex-wrap">
+                  <NodeBadge node={{ icon: DoorOpen, bg: 'bg-emerald-600', label: 'Internet Gateway', sublabel: 'Public route' }} />
+                  {platform.usesAlb ? (
+                    <NodeBadge node={{ img: albIcon, label: 'Application Load Balancer', sublabel: 'HTTP/HTTPS ingress' }} />
+                  ) : (
+                    <NodeBadge node={{ icon: Waypoints, bg: 'bg-purple-600', label: 'API Gateway', sublabel: 'HTTP API' }} />
+                  )}
+                  <NodeBadge node={{ icon: Shuffle, bg: 'bg-emerald-600', label: 'NAT Gateway', sublabel: 'Private egress' }} />
+                </div>
+              </div>
+
               <Arrow />
 
-              {/* VPC boundary */}
-              <div className="border-2 border-dashed border-purple-400 rounded-2xl p-5 w-full">
-                <BoundaryLabel img={vpcIcon} text="Virtual Private Cloud" colorClass="text-purple-700" />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-3">
+                {[azA, azB].map((az) => (
+                  <div key={az} className="border-2 border-dashed border-gray-300 rounded-xl p-4">
+                    <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider text-center mb-3">
+                      Availability Zone · {az}
+                    </p>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {[azA, azB].map((az, i) => (
-                    <div key={az} className="border-2 border-dashed border-gray-300 rounded-xl p-4">
-                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider text-center mb-3">
-                        Availability Zone · {az}
-                      </p>
-                      <div className="border-2 border-dashed border-blue-400 rounded-lg p-4">
-                        <div className="flex items-center gap-1.5 mb-3">
-                          <img src={privateSubnetIcon} alt="" className="w-5 h-5 rounded" />
-                          <span className="text-[10px] font-semibold text-blue-700 uppercase tracking-wider">
-                            Private Subnet
-                          </span>
-                        </div>
-                        <div className="flex flex-col items-center gap-3">
-                          <NodeBadge node={{ img: fargateIcon, label: 'ECS Fargate', sublabel: ta.compute || 'Compute' }} />
-                          <NodeBadge node={{
-                            img: auroraIcon,
-                            label: 'Aurora PostgreSQL',
-                            sublabel: i === 0 ? (ta.database || 'Primary') : 'Standby replica',
-                          }} />
-                          <NodeBadge node={{ img: elastiCacheIcon, label: 'ElastiCache Redis', sublabel: ta.cache || 'Cache' }} />
-                        </div>
+                    {/* Private app subnet - compute only */}
+                    <div className="border-2 border-dashed border-blue-400 rounded-lg p-4 mb-3">
+                      <BoundaryLabel img={privateSubnetIcon} text="Private App Subnet" colorClass="text-blue-700" annotation="SG: app-sg" />
+                      <div className="flex flex-col items-center">
+                        <NodeBadge node={computeNode} />
                       </div>
                     </div>
-                  ))}
-                </div>
+
+                    {/* Private data subnet - database + cache only, never internet-facing */}
+                    <div className="border-2 border-dashed border-orange-400 rounded-lg p-4">
+                      <BoundaryLabel img={privateSubnetIcon} text="Private Data Subnet" colorClass="text-orange-700" annotation="SG: data-sg" />
+                      <div className="flex flex-col items-center gap-3">
+                        <NodeBadge node={{
+                          img: auroraIcon,
+                          label: 'Aurora PostgreSQL',
+                          sublabel: az === azA ? (ta.database || 'Primary') : 'Standby replica',
+                        }} />
+                        <NodeBadge node={{ img: elastiCacheIcon, label: 'ElastiCache Redis', sublabel: ta.cache || 'Cache' }} />
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
 
-            {/* Regional managed services (outside the VPC) */}
+            {/* Regional managed services (outside the VPC) - always present
+                regardless of platform/recommendations, since every deployment
+                already uses these (unlike the gated "additional services"
+                below, which only appear when this specific assessment
+                actually recommended them). */}
             <div className="flex justify-center gap-6 flex-wrap mt-6 pt-6 border-t border-teal-100">
               <NodeBadge node={{ img: s3Icon, label: 'Amazon S3', sublabel: ta.storage || 'Storage' }} />
               <NodeBadge node={{ img: cloudwatchIcon, label: 'CloudWatch', sublabel: ta.monitoring || 'Monitoring & alarms' }} />
               <NodeBadge node={{ img: secretsManagerIcon, label: 'Secrets Manager', sublabel: 'DB credentials' }} />
+              <NodeBadge node={{ icon: KeyRound, bg: 'bg-slate-600', label: 'IAM Roles', sublabel: 'Least-privilege access' }} />
             </div>
           </div>
         </div>
@@ -197,10 +251,16 @@ export default function ArchitectureDiagram({ targetArchitecture, awsServicesRec
             <span className="w-4 h-4 rounded border-2 border-dashed border-purple-400" /> VPC boundary
           </div>
           <div className="flex items-center gap-1.5">
+            <span className="w-4 h-4 rounded border-2 border-dashed border-emerald-400" /> Public subnet
+          </div>
+          <div className="flex items-center gap-1.5">
             <span className="w-4 h-4 rounded border-2 border-dashed border-gray-300" /> Availability Zone boundary
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-4 h-4 rounded border-2 border-dashed border-blue-400" /> Private subnet
+            <span className="w-4 h-4 rounded border-2 border-dashed border-blue-400" /> Private app subnet
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-4 h-4 rounded border-2 border-dashed border-orange-400" /> Private data subnet
           </div>
         </div>
       </div>

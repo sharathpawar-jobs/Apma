@@ -85,9 +85,6 @@ public class ProjectController {
             case "ANALYZED"  -> "Analysis complete";
             case "ASSESSING" -> "Running AI assessment...";
             case "ASSESSED"  -> "AI assessment complete";
-            case "PLANNING"  -> "Generating infrastructure plan...";
-            case "DEPLOYING" -> "Deploying to AWS...";
-            case "DEPLOYED"  -> "Successfully deployed";
             case "FAILED"    -> "Pipeline failed";
             default          -> "Unknown state";
         };

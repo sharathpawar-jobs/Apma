@@ -1,6 +1,11 @@
 # AI-Powered Application Modernization Platform
 
-An intelligent platform that automates the assessment, planning, and execution of legacy application modernization to AWS cloud-native architectures.
+An AI-powered application modernization assessment and AWS Infrastructure-as-Code generation platform.
+It analyzes existing application source code, recommends modernization strategies, generates AWS target
+architectures, and produces a validated, deployment-ready Terraform package for customers to review and
+deploy in their own AWS environments. APMA does not deploy resources into a customer's AWS account and
+does not require AWS deployment credentials - the customer's implementation team executes the generated
+Terraform themselves, under their own change-management process.
 
 ## Architecture Overview
 
@@ -25,11 +30,9 @@ An intelligent platform that automates the assessment, planning, and execution o
 
 - **Repository Analysis** — Clone and analyze legacy codebases (Java, .NET, COBOL, PHP)
 - **AI Assessment** — Amazon Bedrock-powered modernization recommendations
-- **Infrastructure Generation** — Auto-generate Terraform for target architecture
+- **Deployment-Ready Package Generation** — Generate, statically validate, and security-review production-oriented Terraform for the target architecture, packaged with a README and deployment instructions for the customer to run themselves
 - **Containerization** — Generate Dockerfiles and ECS task definitions
-- **CI/CD Pipeline** — Auto-create CodePipeline/CodeBuild configurations
 - **Cost Estimation** — Compare current vs. cloud-native operational costs
-- **Deployment Orchestration** — Manage phased deployments to AWS
 
 ## Quick Start
 
@@ -79,8 +82,8 @@ Open http://localhost:5173 in your browser.
 modernization-platform/
 ├── backend/                    # Spring Boot 3.2 API
 ├── frontend/                   # React 18 + TypeScript + Vite
-├── infrastructure/             # Platform's own AWS deployment
-├── terraform-modules/          # Reusable modules for customer deployments
+├── infrastructure/             # Platform's own AWS environment (reference IaC)
+├── terraform-modules/          # Reusable modules referenced by the Terraform packages APMA generates - the customer's own team applies these, APMA never does
 ├── docs/                       # Design documents
 ├── docker-compose.yml          # Local development environment
 └── README.md
@@ -100,7 +103,6 @@ modernization-platform/
 | Queue | Amazon SQS |
 | IaC | Terraform 1.6+ |
 | Container | Docker, Amazon ECS Fargate |
-| CI/CD | AWS CodePipeline, CodeBuild |
 
 ## API Documentation
 

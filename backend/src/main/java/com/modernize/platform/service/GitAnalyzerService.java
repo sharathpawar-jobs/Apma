@@ -38,12 +38,15 @@ public class GitAnalyzerService {
     private final ProjectRepository projectRepository;
     private final AnalysisResultRepository analysisResultRepository;
     private final ObjectMapper objectMapper;
+    private final CredentialEncryptionService credentialEncryptionService;
 
     @Value("${app.workspace.base-path:./workspaces}")
     private String workspacePath;
 
-    // Optional GitHub personal access token used for private repository clones.
-    // Also works transparently for public repos, so it's applied whenever set.
+    // Shared GitHub PAT - admin/internal-testing projects only (Project.useSharedCredential).
+    // Real (non-admin) projects use their own encrypted, per-project token instead -
+    // see cloneRepository() - so this is never a fallback for them, and one
+    // tenant's credential leak can't expose another tenant's repository.
     @Value("${app.github.token:}")
     private String githubToken;
 
@@ -123,8 +126,11 @@ public class GitAnalyzerService {
                 log.error("Project not found: {}", projectId);
                 return;
             }
-            // Set CLONING before clone starts
+            // Set CLONING before clone starts. Also clear any stale failure
+            // reason from a prior run - this is the retry entry point, so a
+            // successful retry should never leave old error text behind.
             project.setStatus(Project.ProjectStatus.CLONING);
+            project.setFailureReason(null);
             projectRepository.save(project);
 
             // Clone repository
@@ -165,6 +171,7 @@ public class GitAnalyzerService {
                 Project project = projectRepository.findById(projectId).orElse(null);
                 if (project != null) {
                     project.setStatus(Project.ProjectStatus.FAILED);
+                    project.setFailureReason(summarizeFailure(e));
                     projectRepository.save(project);
                 }
             } catch (Exception ex) {
@@ -177,6 +184,15 @@ public class GitAnalyzerService {
                 deleteDirectory(repoPath);
             }
         }
+    }
+
+    // A safe, user-facing summary of a pipeline failure - never a raw stack
+    // trace (could leak file paths/internals), truncated so a huge exception
+    // message can't bloat the failure_reason column.
+    private String summarizeFailure(Exception e) {
+        String message = e.getMessage();
+        String summary = (message == null || message.isBlank()) ? e.getClass().getSimpleName() : message;
+        return summary.length() > 500 ? summary.substring(0, 500) + "..." : summary;
     }
 
     private Path cloneRepository(Project project) throws GitAPIException, IOException {
@@ -211,12 +227,20 @@ public class GitAnalyzerService {
             cloneCommand.setBranch(branch);
         }
 
-        // Attach a GitHub token when configured so private repos (and rate-limited
-        // public ones) can be cloned. A PAT is passed as the HTTP password with any
-        // non-empty username, per GitHub's Git-over-HTTPS convention.
-        if (githubToken != null && !githubToken.isBlank() && repoUrl.startsWith("http")) {
+        // Per-project credential resolution (P0 fix - see Project.useSharedCredential):
+        // admin/internal-testing projects use the platform's shared token; every
+        // other project uses only its own encrypted, per-project token, and never
+        // falls back to the shared one. A PAT is passed as the HTTP password with
+        // any non-empty username, per GitHub's Git-over-HTTPS convention.
+        String credentialToken = null;
+        if (Boolean.TRUE.equals(project.getUseSharedCredential())) {
+            credentialToken = githubToken;
+        } else if (project.getRepositoryTokenEncrypted() != null) {
+            credentialToken = credentialEncryptionService.decrypt(project.getRepositoryTokenEncrypted());
+        }
+        if (credentialToken != null && !credentialToken.isBlank() && repoUrl.startsWith("http")) {
             cloneCommand.setCredentialsProvider(
-                    new UsernamePasswordCredentialsProvider(githubToken, ""));
+                    new UsernamePasswordCredentialsProvider(credentialToken, ""));
         }
 
         cloneCommand.call().close();

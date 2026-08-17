@@ -775,6 +775,7 @@ export default function Reports() {
             <ArchitectureDiagram
               targetArchitecture={report.assessment.targetArchitecture}
               awsServicesRecommended={report.assessment.detailedFindings?.awsServicesRecommended}
+              targetPlatform={report.project?.targetPlatform || 'ECS_FARGATE'}
             />
           </div>
         </div>

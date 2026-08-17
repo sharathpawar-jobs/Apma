@@ -73,6 +73,7 @@ public class AIAssessmentService {
 
         try {
             project.setStatus(Project.ProjectStatus.ASSESSING);
+            project.setFailureReason(null);
             projectRepository.save(project);
 
             Assessment assessment;
@@ -117,8 +118,18 @@ public class AIAssessmentService {
         } catch (Exception e) {
             log.error("Assessment generation failed for project: {}", projectId, e);
             project.setStatus(Project.ProjectStatus.FAILED);
+            project.setFailureReason(summarizeFailure(e));
             projectRepository.save(project);
         }
+    }
+
+    // A safe, user-facing summary of a pipeline failure - never a raw stack
+    // trace (could leak file paths/internals), truncated so a huge exception
+    // message can't bloat the failure_reason column.
+    private String summarizeFailure(Exception e) {
+        String message = e.getMessage();
+        String summary = (message == null || message.isBlank()) ? e.getClass().getSimpleName() : message;
+        return summary.length() > 500 ? summary.substring(0, 500) + "..." : summary;
     }
 
     @Transactional(readOnly = true)
@@ -362,6 +373,7 @@ public class AIAssessmentService {
 
     private String buildAssessmentPrompt(Project project, AnalysisResult analysis) {
         String repositoryFacts = formatRepositoryFacts(analysis);
+        String platformLabel = platformDescription(project.getTargetPlatform());
 
         return String.format("""
                 You are an expert AWS cloud architect specializing in application modernization,
@@ -383,6 +395,12 @@ public class AIAssessmentService {
                 awsServicesRecommended below, and only when the repository gives concrete evidence
                 supporting them - each additional service you add will actually be provisioned by
                 generated Terraform, so an unjustified addition produces real unused infrastructure.
+
+                Separately, the customer has already selected %s as their target compute/orchestration
+                platform for this migration - this is a longer-term platform decision, independent of
+                the fixed ECS/Fargate Terraform core described above (which this release always
+                generates regardless of that choice). Only kubernetesAssessment below concerns this
+                platform decision; every other field should still reason about the fixed core.
 
                 ## Application Details
                 - Name: %s
@@ -467,8 +485,11 @@ public class AIAssessmentService {
                   "containerizationAssessment": "2-3 sentences - reference the repository's actual
                     Dockerfile/config-externalization/statelessness facts above",
                   "kubernetesAssessment": {
-                    "recommendation": "ECS|EKS|FARGATE",
-                    "reasoning": "1-2 sentences"
+                    "reasoning": "1-2 sentences evaluating %s specifically for this application (the
+                      customer has already chosen this as their target compute/orchestration
+                      platform) - cite the complexity/API-surface/coupling facts above to explain
+                      why it's a good fit, or what would need to change if it isn't. Do not propose
+                      or discuss a different platform - the choice is already made."
                   },
                   "codeQualityAssessment": "2-3 sentences",
                   "securityAssessment": "2-3 sentences grounded in the static security scan findings
@@ -526,6 +547,7 @@ public class AIAssessmentService {
 
                 Provide the assessment as valid JSON only - no prose before or after the JSON object.
                 """,
+                platformLabel,
                 project.getName(),
                 analysis.getPrimaryLanguage(),
                 analysis.getTotalFiles(),
@@ -534,8 +556,17 @@ public class AIAssessmentService {
                 analysis.getDatabaseType(),
                 analysis.getHasTests(),
                 analysis.getFrameworksDetected(),
-                repositoryFacts
+                repositoryFacts,
+                platformLabel
         );
+    }
+
+    private String platformDescription(Project.ComputePlatform platform) {
+        return switch (platform) {
+            case EKS -> "Amazon EKS (Kubernetes)";
+            case LAMBDA -> "AWS Lambda (serverless)";
+            case ECS_FARGATE -> "Amazon ECS (Fargate)";
+        };
     }
 
     @SuppressWarnings("unchecked")
@@ -736,7 +767,7 @@ public class AIAssessmentService {
                                 "duration", "2 weeks", "description", "Gradual traffic migration")
                 ))
                 .scores(mockScores)
-                .detailedFindings(mockDetailedFindings())
+                .detailedFindings(mockDetailedFindings(project))
                 .build();
 
         // Add recommendations
@@ -844,7 +875,7 @@ public class AIAssessmentService {
         return details;
     }
 
-    private Map<String, Object> mockDetailedFindings() {
+    private Map<String, Object> mockDetailedFindings(Project project) {
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("monolithAssessment", Map.of(
                 "type", "LAYERED_MONOLITH",
@@ -855,7 +886,8 @@ public class AIAssessmentService {
                 "candidateServices", List.of("User Service", "Order Service", "Notification Service"),
                 "boundedContexts", "Mock data: decomposition candidates based on typical domain boundaries."));
         details.put("containerizationAssessment", "Mock data: no Dockerfile detected; configuration is partially externalized.");
-        details.put("kubernetesAssessment", Map.of("recommendation", "ECS_FARGATE", "reasoning", "Mock data: simplest fit for this workload's scale."));
+        details.put("kubernetesAssessment", Map.of("reasoning",
+                "Mock data: " + platformDescription(project.getTargetPlatform()) + " is a reasonable fit for this workload's scale."));
         details.put("codeQualityAssessment", "Mock data: moderate complexity, no major code smells flagged.");
         details.put("securityAssessment", "Mock data: static scan found no hardcoded-credential patterns.");
         details.put("apiMaturityAssessment", "Mock data: REST APIs present without explicit versioning.");

@@ -1,3 +1,6 @@
+import type { ComputePlatform } from '../constants/targetPlatform';
+export type { ComputePlatform };
+
 export interface User {
   id: string;
   email: string;
@@ -14,15 +17,24 @@ export interface Project {
   branch: string;
   status: ProjectStatus;
   sourceTechnology?: SourceTechnology;
+  targetPlatform: ComputePlatform;
+  failureReason?: string | null;
+  // Real, honest "Deployment-Ready Package" tracking - APMA never deploys,
+  // so these record Terraform generation/validation facts, never a
+  // deployment outcome.
+  terraformGeneratedAt?: string | null;
+  terraformResourceCount?: number | null;
+  terraformValidated?: boolean | null;
   ownerId?: string;
   createdAt: string;
   updatedAt: string;
 }
 
+// Ends at ASSESSED - APMA's own pipeline stops at generating a
+// Deployment-Ready Package, it never deploys.
 export type ProjectStatus =
   | 'CREATED' | 'CLONING' | 'ANALYZING' | 'ANALYZED'
-  | 'ASSESSING' | 'ASSESSED' | 'PLANNING' | 'PLANNED'
-  | 'DEPLOYING' | 'DEPLOYED' | 'FAILED';
+  | 'ASSESSING' | 'ASSESSED' | 'FAILED';
 
 export type SourceTechnology =
   | 'JAVA_LEGACY' | 'DOTNET_FRAMEWORK' | 'COBOL'
@@ -204,7 +216,9 @@ export interface MicroservicesDecomposition {
 }
 
 export interface KubernetesAssessment {
-  recommendation: string;
+  // The platform is now decided by the project's targetPlatform, not chosen
+  // freely by the AI - see PLATFORM_META. reasoning still comes from the AI,
+  // grounded in that already-selected platform.
   reasoning: string;
 }
 
@@ -283,4 +297,38 @@ export interface ServiceHealth {
   status: 'healthy' | 'degraded' | 'down';
   latency: number;
   uptime: number;
+}
+
+// The full "Deployment-Ready Package" APMA generates - Terraform files plus
+// static validation, a security review of the generated configuration, and
+// an architecture-consistency note. APMA never executes any of this itself.
+export interface TerraformValidationCheck {
+  name: string;
+  status: 'PASS' | 'FAIL';
+  message: string;
+}
+
+export interface TerraformValidationResult {
+  status: 'PASS' | 'FAIL';
+  checks: TerraformValidationCheck[];
+  disclaimer: string;
+}
+
+export interface TerraformSecurityFinding {
+  file: string | null;
+  resource: string | null;
+  type: string;
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFORMATIONAL';
+  message: string;
+}
+
+export interface TerraformGenerationResult {
+  files: Record<string, string>;
+  resourceCount: number;
+  validation: TerraformValidationResult;
+  securityFindings: TerraformSecurityFinding[];
+  architectureConsistent: boolean;
+  architectureNote: string;
+  recommendedServices: string[];
+  fixedCoreServices: string[];
 }

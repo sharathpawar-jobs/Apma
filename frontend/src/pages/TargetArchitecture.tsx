@@ -1,8 +1,10 @@
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { assessmentApi } from '../services/api';
+import { assessmentApi, projectApi } from '../services/api';
 import { Loader2, Network } from 'lucide-react';
 import ArchitectureDiagram from '../components/ArchitectureDiagram';
+import { platformMeta } from '../constants/targetPlatform';
+import type { Project } from '../types';
 
 export default function TargetArchitecture() {
   const { id } = useParams<{ id: string }>();
@@ -13,6 +15,14 @@ export default function TargetArchitecture() {
     enabled: !!id && id !== 'latest',
     retry: false,
   });
+
+  const { data: projectData } = useQuery({
+    queryKey: ['project', id],
+    queryFn: () => projectApi.getById(id!),
+    enabled: !!id && id !== 'latest',
+  });
+  const project = projectData?.data as Project | undefined;
+  const platform = platformMeta(project?.targetPlatform);
 
   const assessment = data?.data;
 
@@ -39,8 +49,9 @@ export default function TargetArchitecture() {
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-gray-900">Target Architecture</h1>
         <p className="text-sm text-gray-600 mt-1">
-          The AWS architecture this project's Terraform generates - reflects what's actually provisioned,
-          not just what was recommended.
+          {platform.terraformAutomated
+            ? "The AWS architecture this project's Terraform generates - reflects what's actually provisioned, not just what was recommended."
+            : `The intended ${platform.label} target design for this project. Automated Terraform generation for ${platform.shortLabel} isn't available yet - see Infrastructure for what's actually provisioned today.`}
         </p>
       </div>
 
@@ -66,6 +77,7 @@ export default function TargetArchitecture() {
       <ArchitectureDiagram
         targetArchitecture={assessment.targetArchitecture}
         awsServicesRecommended={assessment.detailedFindings?.awsServicesRecommended}
+        targetPlatform={project?.targetPlatform || 'ECS_FARGATE'}
       />
     </div>
   );

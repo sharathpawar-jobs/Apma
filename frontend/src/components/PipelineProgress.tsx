@@ -24,6 +24,12 @@ export interface PipelineProgressProps {
   startedAt: string | null;
   headline: string;
   bodyCopy: string;
+  // Real 0-100% proxy progress (see usePipelineProgress) and the phase name
+  // it currently maps to. phaseNames, when provided, renders a slim stepper
+  // above the checklist showing where currentPhaseLabel sits among them.
+  progressPercent: number;
+  currentPhaseLabel: string;
+  phaseNames?: string[];
 }
 
 function useElapsedLabel(startedAt: string | null): string {
@@ -73,6 +79,9 @@ export default function PipelineProgress({
   startedAt,
   headline,
   bodyCopy,
+  progressPercent,
+  currentPhaseLabel,
+  phaseNames,
 }: PipelineProgressProps) {
   const elapsed = useElapsedLabel(startedAt);
   const currentInsight = useRotatingInsight(insights);
@@ -106,10 +115,17 @@ export default function PipelineProgress({
         </div>
       </div>
 
-      {/* Indeterminate progress + required copy */}
+      {/* Progress + required copy */}
       <div className="card p-6 mb-6 text-center">
+        <div className="flex items-center justify-between mb-1.5">
+          <span className="text-xs font-semibold text-aws-blue uppercase tracking-wide">{currentPhaseLabel}</span>
+          <span className="text-xs font-mono text-gray-500">{progressPercent}%</span>
+        </div>
         <div className="w-full bg-gray-100 rounded-full h-2 overflow-hidden mb-4">
-          <div className="h-full w-1/3 bg-aws-blue rounded-full animate-[pulse_1.6s_ease-in-out_infinite]" />
+          <div
+            className="h-full bg-aws-blue rounded-full transition-all duration-500 ease-out"
+            style={{ width: `${progressPercent}%` }}
+          />
         </div>
         <h3 className="font-semibold text-gray-900">{headline}</h3>
         <p className="text-sm text-gray-500 mt-1 max-w-lg mx-auto">{bodyCopy}</p>
@@ -119,6 +135,42 @@ export default function PipelineProgress({
           </p>
         )}
       </div>
+
+      {/* Phase stepper */}
+      {phaseNames && phaseNames.length > 0 && (
+        <div className="card p-4 mb-6 overflow-x-auto">
+          <div className="flex items-center min-w-max">
+            {phaseNames.map((name, i) => {
+              const currentIndex = phaseNames.indexOf(currentPhaseLabel);
+              const phaseDone = i < currentIndex || (progressPercent >= 95 && i <= currentIndex);
+              const phaseActive = i === currentIndex && !phaseDone;
+              return (
+                <div key={name} className="flex items-center">
+                  <div className="flex flex-col items-center gap-1 w-28">
+                    <div
+                      className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold ${
+                        phaseDone
+                          ? 'bg-green-100 text-green-700'
+                          : phaseActive
+                          ? 'bg-aws-blue text-white animate-pulse'
+                          : 'bg-gray-100 text-gray-400'
+                      }`}
+                    >
+                      {phaseDone ? <CheckCircle2 size={14} /> : i + 1}
+                    </div>
+                    <p className={`text-[10px] text-center leading-tight ${phaseActive ? 'text-gray-900 font-semibold' : 'text-gray-400'}`}>
+                      {name}
+                    </p>
+                  </div>
+                  {i < phaseNames.length - 1 && (
+                    <div className={`h-0.5 w-6 -mt-4 ${phaseDone ? 'bg-green-300' : 'bg-gray-200'}`} />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Coverage checklist */}
       <div className="card p-6">
