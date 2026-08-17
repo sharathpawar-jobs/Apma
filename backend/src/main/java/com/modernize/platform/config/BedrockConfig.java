@@ -36,6 +36,15 @@ public class BedrockConfig {
     @Value("${aws.bedrock.mock-enabled:false}")
     private boolean mockEnabled;
 
+    // Prompt-injection/jailbreak protection (P1 fix) - blank means disabled,
+    // so the app never hard-fails if a guardrail isn't configured for a given
+    // environment. See AIAssessmentService's InvokeModelRequest calls.
+    @Value("${aws.bedrock.guardrail-id:}")
+    private String guardrailId;
+
+    @Value("${aws.bedrock.guardrail-version:}")
+    private String guardrailVersion;
+
     @Bean
     public BedrockRuntimeClient bedrockRuntimeClient() {
         if (mockEnabled) {
@@ -84,5 +93,18 @@ public class BedrockConfig {
 
     public boolean isMockEnabled() {
         return mockEnabled;
+    }
+
+    public String getGuardrailId() {
+        return guardrailId;
+    }
+
+    public String getGuardrailVersion() {
+        return guardrailVersion;
+    }
+
+    public boolean isGuardrailConfigured() {
+        return guardrailId != null && !guardrailId.isBlank()
+                && guardrailVersion != null && !guardrailVersion.isBlank();
     }
 }

@@ -1,3 +1,17 @@
+# P1 fix (marketplace-readiness item 10): this file previously described a
+# different, never-applied environment (us-east-1, db.t3.medium, database
+# name "modernize_platform") while the real dev environment was provisioned
+# manually straight to AWS. Values below now match the live environment
+# (confirmed via `aws rds describe-db-instances`, `aws ecs describe-services`,
+# `aws ecs describe-task-definition` in ap-south-1 on 2026-08-17).
+#
+# IMPORTANT: this describes the current environment for reference - it has
+# NOT been imported into Terraform state. Running `terraform apply` against
+# it today would attempt to recreate every resource, which already exists.
+# `terraform import` for each resource (VPC, ECS cluster/service, RDS
+# instance, security groups, subnets) must happen first; that's deliberately
+# out of scope here since a mismatched import can make a later plan/apply
+# destroy live resources.
 terraform {
   required_version = ">= 1.6.0"
 
@@ -9,9 +23,9 @@ terraform {
   }
 
   backend "s3" {
-    bucket = "modernize-platform-tfstate"
+    bucket = "REPLACE_WITH_YOUR_STATE_BUCKET"
     key    = "platform/dev/terraform.tfstate"
-    region = "us-east-1"
+    region = "ap-south-1"
   }
 }
 
@@ -49,7 +63,7 @@ module "ecs" {
   container_port     = 8080
   cpu                = 512
   memory             = 1024
-  desired_count      = 1
+  desired_count      = 2
 }
 
 # RDS PostgreSQL for platform data
@@ -61,9 +75,9 @@ module "rds" {
   vpc_id             = module.vpc.vpc_id
   private_subnet_ids = module.vpc.private_subnet_ids
   ecs_security_group_id = module.ecs.security_group_id
-  instance_class     = "db.t3.medium"
-  engine_version     = "16.1"
-  database_name      = "modernize_platform"
+  instance_class     = "db.t3.micro"
+  engine_version     = "16.14"
+  database_name      = "appdb"
 }
 
 output "vpc_id" {

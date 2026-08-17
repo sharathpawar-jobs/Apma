@@ -40,6 +40,7 @@ public class UserProvisioningService {
         if (name != null) {
             user.setFullName(name);
         }
+        user.setOrganizationId(SecurityUtils.deriveOrganizationId(email));
         user.setRole(resolveRole());
         user.setLastLoginAt(LocalDateTime.now());
 

@@ -32,12 +32,13 @@ public class ProjectAccessService {
             return List.of();
         }
 
-        // Return own projects + public ones
+        // Return own projects + public ones + same-org TEAM projects
+        String currentUserOrg = securityUtils.getCurrentUserOrganizationId();
         return projectRepository.findAll().stream()
             .filter(p ->
                 currentUserId.equals(p.getOwnerId()) ||
                 "PUBLIC".equals(p.getVisibility()) ||
-                "TEAM".equals(p.getVisibility())
+                ("TEAM".equals(p.getVisibility()) && currentUserOrg != null && currentUserOrg.equals(p.getOrganizationId()))
             )
             .toList();
     }
@@ -59,5 +60,6 @@ public class ProjectAccessService {
     public void setProjectOwner(Project project) {
         project.setOwnerId(securityUtils.getCurrentUserId());
         project.setOwnerEmail(securityUtils.getCurrentUserEmail());
+        project.setOrganizationId(securityUtils.getCurrentUserOrganizationId());
     }
 }

@@ -29,6 +29,22 @@ public class SecurityUtils {
         return null;
     }
 
+    // P1 fix: organizationId is derived from the email domain rather than a
+    // real org-management feature, which doesn't exist anywhere in the
+    // product yet (no Cognito custom attribute, no admin UI) - see
+    // UserProvisioningService for the persisted User.organizationId this
+    // mirrors. Used to scope Project.visibility == "TEAM" (RBACService /
+    // ProjectAccessService); PRIVATE/PUBLIC visibility is unaffected.
+    public String getCurrentUserOrganizationId() {
+        return deriveOrganizationId(getCurrentUserEmail());
+    }
+
+    public static String deriveOrganizationId(String email) {
+        if (email == null) return null;
+        int at = email.indexOf('@');
+        return at > 0 && at < email.length() - 1 ? email.substring(at + 1).toLowerCase() : null;
+    }
+
     public List<String> getCurrentUserRoles() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth != null) {

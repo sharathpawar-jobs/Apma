@@ -64,6 +64,10 @@ aws:
     # quality findings, richer roadmap) - narrower ask, comfortably under cap.
     deep-max-tokens: 6000
     temperature: 0.3
+    # Prompt-injection/jailbreak protection (P1 fix) - blank means disabled,
+    # so the app runs fine in environments without a guardrail provisioned.
+    guardrail-id: ${BEDROCK_GUARDRAIL_ID:}
+    guardrail-version: ${BEDROCK_GUARDRAIL_VERSION:}
   s3:
     bucket: ${S3_BUCKET:modernize-platform-artifacts}
     endpoint: ${S3_ENDPOINT:}

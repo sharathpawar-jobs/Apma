@@ -7,10 +7,11 @@ import com.modernize.platform.model.AnalysisResult;
 import com.modernize.platform.model.Project;
 import com.modernize.platform.repository.AnalysisResultRepository;
 import com.modernize.platform.repository.ProjectRepository;
+import com.modernize.platform.util.RetryHelper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.eclipse.jgit.api.Git;
-import org.eclipse.jgit.api.errors.GitAPIException;
+import org.eclipse.jgit.api.errors.TransportException;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Async;
@@ -25,6 +26,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.*;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Duration;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -195,7 +197,7 @@ public class GitAnalyzerService {
         return summary.length() > 500 ? summary.substring(0, 500) + "..." : summary;
     }
 
-    private Path cloneRepository(Project project) throws GitAPIException, IOException {
+    private Path cloneRepository(Project project) throws Exception {
         String repoUrl = project.getRepositoryUrl();
         // Only pin a branch when the user explicitly asked for one. Legacy
         // repositories (COBOL/old Java/.NET - this app's whole target audience)
@@ -217,33 +219,52 @@ public class GitAnalyzerService {
 
         log.info("Cloning repository: {} (branch: {}) to {}", repoUrl, branch != null ? branch : "<default>", targetPath);
 
-        var cloneCommand = Git.cloneRepository()
-                .setURI(repoUrl)
-                .setDirectory(targetPath.toFile())
-                .setDepth(1) // Shallow clone for speed
-                .setCloneAllBranches(false);
-
-        if (branch != null) {
-            cloneCommand.setBranch(branch);
-        }
-
         // Per-project credential resolution (P0 fix - see Project.useSharedCredential):
         // admin/internal-testing projects use the platform's shared token; every
         // other project uses only its own encrypted, per-project token, and never
         // falls back to the shared one. A PAT is passed as the HTTP password with
         // any non-empty username, per GitHub's Git-over-HTTPS convention.
+        // Resolved once, outside the retry loop below - it doesn't change
+        // across attempts.
         String credentialToken = null;
         if (Boolean.TRUE.equals(project.getUseSharedCredential())) {
             credentialToken = githubToken;
         } else if (project.getRepositoryTokenEncrypted() != null) {
             credentialToken = credentialEncryptionService.decrypt(project.getRepositoryTokenEncrypted());
         }
-        if (credentialToken != null && !credentialToken.isBlank() && repoUrl.startsWith("http")) {
-            cloneCommand.setCredentialsProvider(
-                    new UsernamePasswordCredentialsProvider(credentialToken, ""));
-        }
+        String finalCredentialToken = credentialToken;
 
-        cloneCommand.call().close();
+        // P1 fix: retry on transient network failures (connection reset/
+        // refused, DNS blip) - a JGit CloneCommand can't be reused after a
+        // failed call(), so each attempt rebuilds it fresh and clears any
+        // partial clone left behind by the previous attempt.
+        RetryHelper.withRetry(2, Duration.ofSeconds(3),
+                e -> e instanceof TransportException,
+                () -> {
+                    try (var stale = Files.list(targetPath)) {
+                        if (stale.findAny().isPresent()) {
+                            deleteDirectory(targetPath);
+                            Files.createDirectories(targetPath);
+                        }
+                    }
+
+                    var cloneCommand = Git.cloneRepository()
+                            .setURI(repoUrl)
+                            .setDirectory(targetPath.toFile())
+                            .setDepth(1) // Shallow clone for speed
+                            .setCloneAllBranches(false);
+
+                    if (branch != null) {
+                        cloneCommand.setBranch(branch);
+                    }
+                    if (finalCredentialToken != null && !finalCredentialToken.isBlank() && repoUrl.startsWith("http")) {
+                        cloneCommand.setCredentialsProvider(
+                                new UsernamePasswordCredentialsProvider(finalCredentialToken, ""));
+                    }
+
+                    cloneCommand.call().close();
+                    return null;
+                });
 
         log.info("Repository cloned successfully: {}", repoUrl);
         return targetPath;

@@ -34,9 +34,16 @@ public class RBACService {
         // Owner can always read
         if (currentUserId != null && currentUserId.equals(p.getOwnerId())) return true;
 
-        // PUBLIC/TEAM visibility = anyone authenticated can read
+        // PUBLIC visibility = anyone authenticated can read; TEAM is scoped to
+        // same-organization users only (P1 fix - previously behaved
+        // identically to PUBLIC, so any authenticated user could read any
+        // TEAM-visibility project regardless of org)
         // (kept in sync with ProjectAccessService.getAccessibleProjects)
-        if ("PUBLIC".equals(p.getVisibility()) || "TEAM".equals(p.getVisibility())) return true;
+        if ("PUBLIC".equals(p.getVisibility())) return true;
+        if ("TEAM".equals(p.getVisibility())) {
+            String currentUserOrg = securityUtils.getCurrentUserOrganizationId();
+            return currentUserOrg != null && currentUserOrg.equals(p.getOrganizationId());
+        }
 
         return false;
     }

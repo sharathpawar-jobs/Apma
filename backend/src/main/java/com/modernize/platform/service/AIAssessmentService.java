@@ -9,6 +9,7 @@ import com.modernize.platform.model.*;
 import com.modernize.platform.repository.AnalysisResultRepository;
 import com.modernize.platform.repository.AssessmentRepository;
 import com.modernize.platform.repository.ProjectRepository;
+import com.modernize.platform.util.RetryHelper;
 import org.springframework.lang.Nullable;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -16,10 +17,13 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
 import software.amazon.awssdk.services.bedrockruntime.model.InvokeModelRequest;
 import software.amazon.awssdk.services.bedrockruntime.model.InvokeModelResponse;
+import software.amazon.awssdk.services.bedrockruntime.model.ThrottlingException;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -123,6 +127,26 @@ public class AIAssessmentService {
         }
     }
 
+    // Applies the configured Bedrock Guardrail (prompt-injection/jailbreak
+    // detection - P1 fix) when one is configured; a no-op otherwise so the
+    // app never hard-fails in an environment without a guardrail set up.
+    private InvokeModelRequest.Builder withGuardrail(InvokeModelRequest.Builder builder) {
+        if (bedrockConfig.isGuardrailConfigured()) {
+            builder.guardrailIdentifier(bedrockConfig.getGuardrailId())
+                    .guardrailVersion(bedrockConfig.getGuardrailVersion());
+        }
+        return builder;
+    }
+
+    // Only transient failures are worth retrying (P1 fix) - a throttling
+    // response or a client-side network/timeout issue can legitimately
+    // succeed on a retry; a validation or access-denied error will fail
+    // identically every time, so retrying it would just add latency without
+    // any chance of success.
+    private static boolean isRetryableBedrockException(Exception e) {
+        return e instanceof ThrottlingException || e instanceof SdkClientException;
+    }
+
     // A safe, user-facing summary of a pipeline failure - never a raw stack
     // trace (could leak file paths/internals), truncated so a huge exception
     // message can't bloat the failure_reason column.
@@ -153,14 +177,16 @@ public class AIAssessmentService {
                 ))
         ));
 
-        InvokeModelRequest request = InvokeModelRequest.builder()
+        InvokeModelRequest request = withGuardrail(InvokeModelRequest.builder()
                 .modelId(bedrockConfig.getModelId())
                 .contentType("application/json")
                 .accept("application/json")
-                .body(SdkBytes.fromUtf8String(requestBody))
+                .body(SdkBytes.fromUtf8String(requestBody)))
                 .build();
 
-        InvokeModelResponse response = bedrockRuntimeClient.invokeModel(request);
+        InvokeModelResponse response = RetryHelper.withRetry(3, Duration.ofSeconds(2),
+                AIAssessmentService::isRetryableBedrockException,
+                () -> bedrockRuntimeClient.invokeModel(request));
         String responseBody = response.body().asUtf8String();
 
         Map<String, Object> responseMap = objectMapper.readValue(responseBody, new TypeReference<>() {});
@@ -195,14 +221,16 @@ public class AIAssessmentService {
                 ))
         ));
 
-        InvokeModelRequest request = InvokeModelRequest.builder()
+        InvokeModelRequest request = withGuardrail(InvokeModelRequest.builder()
                 .modelId(bedrockConfig.getModelId())
                 .contentType("application/json")
                 .accept("application/json")
-                .body(SdkBytes.fromUtf8String(requestBody))
+                .body(SdkBytes.fromUtf8String(requestBody)))
                 .build();
 
-        InvokeModelResponse response = bedrockRuntimeClient.invokeModel(request);
+        InvokeModelResponse response = RetryHelper.withRetry(3, Duration.ofSeconds(2),
+                AIAssessmentService::isRetryableBedrockException,
+                () -> bedrockRuntimeClient.invokeModel(request));
         String responseBody = response.body().asUtf8String();
 
         Map<String, Object> responseMap = objectMapper.readValue(responseBody, new TypeReference<>() {});
@@ -569,6 +597,17 @@ public class AIAssessmentService {
         };
     }
 
+    // File paths originate from the customer's own repository (P1 fix) - an
+    // attacker who controls a filename could otherwise inject prompt
+    // instructions or control characters directly into the Bedrock prompt.
+    // Strips control characters, collapses to a single line, and caps length
+    // so one crafted filename can't manipulate the prompt or blow up its size.
+    private static String sanitizeForPrompt(String value) {
+        if (value == null) return "";
+        String sanitized = value.replaceAll("[\\p{Cntrl}]", " ").trim();
+        return sanitized.length() > 200 ? sanitized.substring(0, 200) + "..." : sanitized;
+    }
+
     @SuppressWarnings("unchecked")
     private String formatRepositoryFacts(AnalysisResult analysis) {
         Map<String, Object> pattern = analysis.getArchitecturePattern();
@@ -610,7 +649,7 @@ public class AIAssessmentService {
                     sb.append("  - ...and ").append(findings.size() - shown).append(" more\n");
                     break;
                 }
-                sb.append("  - ").append(f.get("file")).append(":").append(f.get("line"))
+                sb.append("  - ").append(sanitizeForPrompt(String.valueOf(f.get("file")))).append(":").append(f.get("line"))
                         .append(" - ").append(f.get("type"))
                         .append(" (confidence: ").append(f.get("confidence")).append(")\n");
                 shown++;
