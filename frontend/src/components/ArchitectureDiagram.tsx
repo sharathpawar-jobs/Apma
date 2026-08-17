@@ -1,4 +1,4 @@
-import { Globe, ArrowDown, DoorOpen, Shuffle, Boxes, Waypoints, KeyRound, AlertTriangle } from 'lucide-react';
+import { Globe, ArrowDown, DoorOpen, Shuffle, Boxes, Waypoints, KeyRound, AlertTriangle, Layers, Server } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { ComputePlatform } from '../constants/targetPlatform';
 import { platformMeta } from '../constants/targetPlatform';
@@ -114,11 +114,30 @@ export default function ArchitectureDiagram({ targetArchitecture, awsServicesRec
   const hasWaf = additionalServices.includes('WAF');
   const otherAdditionalServices = additionalServices.filter((key) => key !== 'WAF');
 
-  const computeNode: Node = targetPlatform === 'EKS'
-    ? { icon: Boxes, bg: 'bg-blue-600', label: platform.computeLabel, sublabel: ta.compute || platform.computeSublabel }
-    : targetPlatform === 'LAMBDA'
-    ? { img: lambdaIcon, label: platform.computeLabel, sublabel: ta.compute || platform.computeSublabel }
-    : { img: fargateIcon, label: platform.computeLabel, sublabel: ta.compute || platform.computeSublabel };
+  // The platform-derived label/sublabel pair is always authoritative here -
+  // never overridden by ta.compute (the AI assessment's free-text
+  // description). That AI string used to win, which is what let an
+  // EKS/Lambda-targeted project's compute node show the right icon but a
+  // sublabel that still read "ECS Fargate" (the assessment's targetArchitecture
+  // was, until this fix, hardcoded to always describe ECS Fargate regardless
+  // of the selected platform - see AIAssessmentService.normalizeTargetArchitecture
+  // on the backend for the other half of this fix). Icon/label/sublabel can
+  // no longer disagree with each other by construction.
+  const computeNode: Node = (() => {
+    switch (targetPlatform) {
+      case 'EKS':
+        return { icon: Boxes, bg: 'bg-blue-600', label: platform.computeLabel, sublabel: platform.computeSublabel };
+      case 'ECS_EC2':
+        return { icon: Layers, bg: 'bg-orange-600', label: platform.computeLabel, sublabel: platform.computeSublabel };
+      case 'EC2':
+        return { icon: Server, bg: 'bg-amber-600', label: platform.computeLabel, sublabel: platform.computeSublabel };
+      case 'LAMBDA':
+        return { img: lambdaIcon, label: platform.computeLabel, sublabel: platform.computeSublabel };
+      case 'ECS_FARGATE':
+      default:
+        return { img: fargateIcon, label: platform.computeLabel, sublabel: platform.computeSublabel };
+    }
+  })();
 
   return (
     <div>
@@ -176,6 +195,24 @@ export default function ArchitectureDiagram({ targetArchitecture, awsServicesRec
                 </div>
               </div>
 
+              {/* EKS control plane - AWS-managed, shown distinctly from the
+                  customer-managed worker/data-plane node groups below (per
+                  AZ) so it's never mistaken for customer-managed EC2. */}
+              {targetPlatform === 'EKS' && (
+                <>
+                  <Arrow />
+                  <div className="border-2 border-dashed border-blue-300 bg-blue-50 rounded-xl p-4 w-full flex flex-col items-center">
+                    <p className="text-[10px] font-semibold text-blue-700 uppercase tracking-wider mb-2">
+                      Amazon EKS
+                    </p>
+                    <NodeBadge node={{ icon: Boxes, bg: 'bg-blue-600', label: 'EKS Control Plane', sublabel: 'AWS Managed' }} />
+                    <p className="text-[10px] text-gray-400 mt-2 text-center">
+                      Worker / data plane is customer-managed - shown per Availability Zone below
+                    </p>
+                  </div>
+                </>
+              )}
+
               <Arrow />
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-3">
@@ -185,11 +222,29 @@ export default function ArchitectureDiagram({ targetArchitecture, awsServicesRec
                       Availability Zone · {az}
                     </p>
 
-                    {/* Private app subnet - compute only */}
+                    {/* Private app subnet - compute only. EKS/ECS-on-EC2 get a
+                        richer, platform-specific rendering (worker node group
+                        + pods; ECS tasks + EC2 capacity) instead of the
+                        single generic badge every other platform uses. */}
                     <div className="border-2 border-dashed border-blue-400 rounded-lg p-4 mb-3">
                       <BoundaryLabel img={privateSubnetIcon} text="Private App Subnet" colorClass="text-blue-700" annotation="SG: app-sg" />
-                      <div className="flex flex-col items-center">
-                        <NodeBadge node={computeNode} />
+                      <div className="flex flex-col items-center gap-2">
+                        {targetPlatform === 'EKS' ? (
+                          <>
+                            <NodeBadge node={{ icon: Boxes, bg: 'bg-blue-600', label: 'Worker Node Group', sublabel: `Node Group · ${az}` }} />
+                            <p className="text-[10px] text-gray-500 flex items-center gap-1">
+                              <Layers size={11} /> Application Pods
+                            </p>
+                          </>
+                        ) : targetPlatform === 'ECS_EC2' ? (
+                          <>
+                            <NodeBadge node={{ icon: Layers, bg: 'bg-orange-600', label: 'ECS Service / Tasks', sublabel: 'Bridge networking' }} />
+                            <ArrowDown size={14} className="text-gray-300" />
+                            <NodeBadge node={{ icon: Server, bg: 'bg-amber-600', label: 'EC2 Capacity', sublabel: 'Auto Scaling Group' }} />
+                          </>
+                        ) : (
+                          <NodeBadge node={computeNode} />
+                        )}
                       </div>
                     </div>
 

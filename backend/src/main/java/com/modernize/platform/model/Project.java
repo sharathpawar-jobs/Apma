@@ -127,6 +127,6 @@ public class Project {
     }
 
     public enum ComputePlatform {
-        ECS_FARGATE, EKS, LAMBDA
+        ECS_FARGATE, ECS_EC2, EKS, LAMBDA, EC2
     }
 }

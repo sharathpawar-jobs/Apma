@@ -1,5 +1,6 @@
 import { Box, Layers, Search, GitBranch, Cloud, Network, ArrowRight } from 'lucide-react';
 import { platformMeta, type ComputePlatform } from '../../constants/targetPlatform';
+import { titleCase } from '../../utils/format';
 
 interface ModernizationMapProps {
   monolithLabel: string;
@@ -8,10 +9,6 @@ interface ModernizationMapProps {
   targetPlatform: ComputePlatform;
   awsServicesRecommended: string[];
   targetArchitecture?: Record<string, string>;
-}
-
-function titleCase(token: string): string {
-  return token.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 // Same visual language as MonolithToServicesDiagram (rounded icon badges +

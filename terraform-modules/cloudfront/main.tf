@@ -3,13 +3,13 @@ resource "aws_cloudfront_distribution" "main" {
   comment = "${var.project_name}-${var.environment}"
 
   origin {
-    domain_name = var.alb_dns_name
-    origin_id   = "alb-origin"
+    domain_name = var.origin_domain_name
+    origin_id   = "app-origin"
 
     custom_origin_config {
       http_port              = 80
       https_port             = 443
-      origin_protocol_policy = "http-only"
+      origin_protocol_policy = var.origin_protocol_policy
       origin_ssl_protocols   = ["TLSv1.2"]
     }
   }
@@ -17,7 +17,7 @@ resource "aws_cloudfront_distribution" "main" {
   default_cache_behavior {
     allowed_methods        = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
     cached_methods         = ["GET", "HEAD"]
-    target_origin_id       = "alb-origin"
+    target_origin_id       = "app-origin"
     viewer_protocol_policy = "redirect-to-https"
 
     # Dynamic app behind ALB: forward everything, cache nothing by default.

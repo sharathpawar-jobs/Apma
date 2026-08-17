@@ -41,3 +41,9 @@ variable "internal" {
   type        = bool
   default     = false
 }
+
+variable "target_type" {
+  description = "Target group target type - \"ip\" for Fargate/EKS-with-awsvpc pods (the default), \"instance\" for ECS-on-EC2 (dynamic host ports) or standalone EC2 Auto Scaling Groups"
+  type        = string
+  default     = "ip"
+}

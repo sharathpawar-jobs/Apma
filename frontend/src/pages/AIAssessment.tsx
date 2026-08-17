@@ -42,7 +42,7 @@ export default function AIAssessment() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const { data: projectData } = useQuery({
+  const { data: projectData, isLoading: isProjectLoading } = useQuery({
     queryKey: ['project', id],
     queryFn: () => projectApi.getById(id!),
     enabled: !!id && id !== 'latest',
@@ -55,7 +55,7 @@ export default function AIAssessment() {
   });
   const projectStatus = projectData?.data?.status;
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading: isAssessmentLoading } = useQuery({
     queryKey: ['assessment', id],
     queryFn: () => assessmentApi.get(id!),
     enabled: !!id && id !== 'latest',
@@ -123,7 +123,12 @@ export default function AIAssessment() {
     }
   }, [assessment, inProgressKey]);
 
-  if (isLoading) {
+  // Wait for BOTH queries before falling through to any status-driven branch
+  // below - the assessment query alone resolving first (e.g. its 404 comes
+  // back before the project query's status does) previously caused a
+  // transient flash of "No Assessment Generated" instead of "In Progress"
+  // on a cold page load while an assessment was genuinely still running.
+  if (isAssessmentLoading || isProjectLoading) {
     return (
       <div className="flex items-center justify-center h-64">
         <Loader2 size={32} className="animate-spin text-aws-blue" />
@@ -303,6 +308,7 @@ export default function AIAssessment() {
         <div className="mb-6">
           <h2 className="text-lg font-semibold mb-4">Executive Dashboard</h2>
           <ExecutiveDashboardCharts
+            projectId={id!}
             scores={assessment.scores}
             detailedFindings={assessment.detailedFindings}
             deepFindings={assessment.deepFindings}
@@ -353,7 +359,7 @@ export default function AIAssessment() {
                   <Network size={16} className="text-purple-500" /> Microservices Decomposition
                 </h3>
                 <div className="flex flex-wrap gap-1.5 mb-2">
-                  {assessment.detailedFindings.microservicesDecomposition.candidateServices.map((s, i) => (
+                  {(assessment.detailedFindings.microservicesDecomposition.candidateServices || []).map((s, i) => (
                     <span key={i} className="badge-info text-xs">{s}</span>
                   ))}
                 </div>
@@ -529,7 +535,7 @@ export default function AIAssessment() {
       <div className="card p-6 mb-6">
         <h2 className="text-lg font-semibold mb-4">Recommendations</h2>
         <div className="space-y-4">
-          {assessment.recommendations.map((rec, idx) => (
+          {(assessment.recommendations || []).map((rec, idx) => (
             <div key={rec.id || idx} className="p-4 border border-gray-200 rounded-lg hover:border-aws-blue transition-colors">
               <div className="flex items-start justify-between">
                 <div className="flex-1">

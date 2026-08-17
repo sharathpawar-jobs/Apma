@@ -1,9 +1,12 @@
+import { useQuery } from '@tanstack/react-query';
 import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { Target, Boxes, AlertOctagon, GitBranch, Cloud } from 'lucide-react';
-import type { ExecutiveScores, DetailedFindings, DeepFindings, AnalysisResult } from '../../types';
+import { Target, Boxes, AlertOctagon, GitBranch, Cloud, DollarSign, Calendar } from 'lucide-react';
+import type { ExecutiveScores, DetailedFindings, DeepFindings, AnalysisResult, CostEstimation } from '../../types';
 import { platformMeta, type ComputePlatform } from '../../constants/targetPlatform';
+import { reportApi } from '../../services/api';
 
 interface Props {
+  projectId: string;
   scores: ExecutiveScores;
   detailedFindings?: DetailedFindings;
   deepFindings?: DeepFindings;
@@ -58,8 +61,19 @@ function KpiCard({ icon: Icon, label, value, onClick, accent }: {
   );
 }
 
-export default function ExecutiveDashboardCharts({ scores, detailedFindings, deepFindings, analysis, targetPlatform }: Props) {
+export default function ExecutiveDashboardCharts({ projectId, scores, detailedFindings, deepFindings, analysis, targetPlatform }: Props) {
   const platform = platformMeta(targetPlatform);
+
+  // Default-parameters summary only - full region/infrastructure
+  // interactivity lives on the dedicated Cost Estimation page this KPI
+  // card links to.
+  const { data: costData } = useQuery({
+    queryKey: ['cost-estimation-summary', projectId],
+    queryFn: () => reportApi.getCostEstimation(projectId, { environment: 'dev' }),
+    enabled: !!projectId,
+    retry: false,
+  });
+  const cost: CostEstimation | null = costData?.data || null;
 
   const servicesIdentified = detailedFindings?.microservicesDecomposition?.candidateServices?.length ?? 0;
   const highRiskCount = detailedFindings?.technicalRisks?.high?.length ?? 0;
@@ -86,12 +100,18 @@ export default function ExecutiveDashboardCharts({ scores, detailedFindings, dee
   return (
     <div className="mb-6">
       {/* KPI cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 mb-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-3 mb-4">
         <KpiCard icon={Target} label="Modernization Readiness" value={`${scores.overallModernizationScore}%`} accent="bg-aws-blue" onClick={() => scrollToId('ai-generated-insights')} />
         <KpiCard icon={Boxes} label="Services Identified" value={servicesIdentified} accent="bg-purple-600" onClick={() => scrollToId('modernization-map-section')} />
         <KpiCard icon={AlertOctagon} label="High-Risk Components" value={highRiskCount} accent="bg-red-600" onClick={() => scrollToId('technical-risks-section')} />
         <KpiCard icon={GitBranch} label="Modernization Candidates" value={modernizationCandidates} accent="bg-indigo-600" onClick={() => scrollToId('microservices-candidates-section')} />
         <KpiCard icon={Cloud} label={`${platform.shortLabel} Services Recommended`} value={awsServicesCount} accent="bg-teal-600" onClick={() => scrollToId('repository-evidence')} />
+        {cost && (
+          <>
+            <KpiCard icon={DollarSign} label="Estimated AWS Monthly Cost" value={`$${cost.monthlyCost.toLocaleString()}`} accent="bg-blue-600" />
+            <KpiCard icon={Calendar} label="Estimated AWS Annual Cost" value={`$${cost.annualCost.toLocaleString()}`} accent="bg-green-600" />
+          </>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">

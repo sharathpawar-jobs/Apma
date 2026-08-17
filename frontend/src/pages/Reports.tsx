@@ -35,7 +35,7 @@ export default function Reports() {
 
   const { data: costResp } = useQuery({
     queryKey: ['cost-estimation', id, 'report'],
-    queryFn: () => reportApi.getCostEstimation(id!, 'prod'),
+    queryFn: () => reportApi.getCostEstimation(id!, { environment: 'prod' }),
     enabled: !!id && id !== 'latest',
     retry: false,
   });
@@ -427,12 +427,13 @@ export default function Reports() {
       // Cost Estimation
       if (cost) {
         ensureSpace(40);
-        heading('Cost Estimation (Production)');
-        field('Current Monthly Cost', `$${cost.currentEstimatedCost?.total?.toLocaleString() ?? 'N/A'}`);
-        field('Projected Monthly Cost (AWS)', `$${cost.projectedMonthlyCost?.total?.toLocaleString() ?? 'N/A'}`);
-        field('Monthly Savings', `$${cost.savings?.monthly?.toLocaleString() ?? 'N/A'} (${cost.savings?.percent ?? 'N/A'}%)`);
-        field('Annual Savings', `$${cost.savings?.annual?.toLocaleString() ?? 'N/A'}`);
-        field('Break Even', cost.savings?.breakEvenMonths != null ? `${cost.savings.breakEvenMonths} months` : 'N/A (projected cost is not lower than current)');
+        heading('AWS Cost Estimation (Production)');
+        field('AWS Region', `${cost.regionDisplayName ?? 'N/A'} (${cost.region ?? 'N/A'})`);
+        field('Estimated AWS Monthly Cost', `$${cost.monthlyCost?.toLocaleString() ?? 'N/A'}`);
+        field('Estimated AWS Annual Cost', `$${cost.annualCost?.toLocaleString() ?? 'N/A'}`);
+        if (cost.topCostDrivers?.length) {
+          field('Top Cost Driver', `${cost.topCostDrivers[0].service} ($${cost.topCostDrivers[0].monthlyCost.toLocaleString()}/mo)`);
+        }
       }
 
       const safeName = (report.project?.name || 'project').toLowerCase().replace(/[^a-z0-9]+/g, '-');
@@ -737,28 +738,22 @@ export default function Reports() {
             </div>
           )}
 
-          {/* Cost Estimation Summary */}
+          {/* AWS Cost Estimation Summary */}
           {cost && (
             <div className="card p-6">
-              <h2 className="text-lg font-semibold mb-4">Cost Estimation (Production)</h2>
+              <h2 className="text-lg font-semibold mb-4">AWS Cost Estimation (Production)</h2>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <div className="p-3 bg-red-50 rounded-lg">
-                  <p className="text-sm text-red-600">Current Monthly</p>
-                  <p className="text-xl font-bold text-red-700">${cost.currentEstimatedCost?.total?.toLocaleString()}</p>
+                <div className="p-3 bg-blue-50 rounded-lg">
+                  <p className="text-sm text-blue-600">Estimated Monthly</p>
+                  <p className="text-xl font-bold text-blue-700">${cost.monthlyCost?.toLocaleString()}</p>
                 </div>
                 <div className="p-3 bg-green-50 rounded-lg">
-                  <p className="text-sm text-green-600">Projected Monthly</p>
-                  <p className="text-xl font-bold text-green-700">${cost.projectedMonthlyCost?.total?.toLocaleString()}</p>
+                  <p className="text-sm text-green-600">Estimated Annual</p>
+                  <p className="text-xl font-bold text-green-700">${cost.annualCost?.toLocaleString()}</p>
                 </div>
-                <div className="p-3 bg-blue-50 rounded-lg">
-                  <p className="text-sm text-blue-600">Annual Savings</p>
-                  <p className="text-xl font-bold text-blue-700">${cost.savings?.annual?.toLocaleString()}</p>
-                </div>
-                <div className="p-3 bg-purple-50 rounded-lg">
-                  <p className="text-sm text-purple-600">Break Even</p>
-                  <p className="text-xl font-bold text-purple-700">
-                    {cost.savings?.breakEvenMonths != null ? `${cost.savings.breakEvenMonths} mo` : 'N/A'}
-                  </p>
+                <div className="p-3 bg-purple-50 rounded-lg col-span-2">
+                  <p className="text-sm text-purple-600">Region</p>
+                  <p className="text-xl font-bold text-purple-700">{cost.regionDisplayName} ({cost.region})</p>
                 </div>
               </div>
             </div>

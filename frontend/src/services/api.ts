@@ -69,10 +69,24 @@ export const infrastructureApi = {
 };
 
 // Report APIs
+export interface CostEstimationParams {
+  region?: string;
+  environment?: string;
+  taskCount?: number;
+  instanceType?: string;
+  nodeCount?: number;
+  dbInstanceClass?: string;
+  multiAz?: boolean;
+  storageGb?: number;
+  natGatewayCount?: number;
+  monthlyInvocations?: number;
+  lambdaMemoryMb?: number;
+}
+
 export const reportApi = {
   getSummary: (projectId: string) => api.get(`/projects/${projectId}/reports/summary`),
-  getCostEstimation: (projectId: string, environment: string = 'prod') =>
-    api.get(`/projects/${projectId}/reports/cost-estimation?environment=${environment}`),
+  getCostEstimation: (projectId: string, params: CostEstimationParams = {}) =>
+    api.get(`/projects/${projectId}/reports/cost-estimation`, { params }),
   getMigrationGuide: (projectId: string) => api.get(`/projects/${projectId}/reports/migration-guide`),
 };
 

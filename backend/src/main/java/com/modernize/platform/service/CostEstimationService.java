@@ -1,19 +1,28 @@
 
 package com.modernize.platform.service;
 
+import com.modernize.platform.dto.CostEstimationRequest;
+import com.modernize.platform.dto.CostEstimationResult;
 import com.modernize.platform.exception.ResourceNotFoundException;
 import com.modernize.platform.model.Assessment;
 import com.modernize.platform.model.AnalysisResult;
+import com.modernize.platform.model.Project;
 import com.modernize.platform.repository.AssessmentRepository;
 import com.modernize.platform.repository.AnalysisResultRepository;
 import com.modernize.platform.repository.ProjectRepository;
-import com.modernize.platform.model.Project;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
 
+// Estimates the AWS cost of a project's actual target architecture -
+// platform-driven (via PlatformCatalog, the same catalog TerraformService's
+// compute dispatcher uses) and region-aware (via RegionPricingCatalog).
+// Deliberately answers only "what will this cost on AWS" - it does NOT
+// attempt to estimate or compare against current/on-premise/legacy cost
+// (P1-adjacent fix; that concept was previously fabricated with no real
+// user input and has been removed entirely, see CostEstimationResult).
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -24,7 +33,10 @@ public class CostEstimationService {
     private final ProjectRepository projectRepository;
     private final AppStackDetector appStackDetector;
 
-    // AWS Pricing (ap-south-1 Mumbai, as of 2026 - approximate USD/month)
+    // Base AWS pricing (approximate USD/month, ap-south-1 baseline - i.e.
+    // RegionPricingCatalog's ap-south-1 multiplier is 1.00 so these are the
+    // literal numbers used for the default region, scaled by multiplier for
+    // every other region).
     private static final Map<String, Double> ECS_PRICING = Map.of(
             "512_1024", 18.79,
             "1024_2048", 37.58,
@@ -40,6 +52,20 @@ public class CostEstimationService {
             "db.r6g.xlarge", 278.00
     );
 
+    private static final Map<String, Double> REDIS_PRICING = Map.of(
+            "cache.t3.micro", 12.41,
+            "cache.t3.small", 24.82,
+            "cache.t3.medium", 49.64
+    );
+
+    private static final Map<String, Double> EC2_INSTANCE_PRICING = Map.of(
+            "t3.small", 15.18,
+            "t3.medium", 30.37,
+            "t3.large", 60.74,
+            "m5.large", 70.08,
+            "m5.xlarge", 140.16
+    );
+
     private static final double ALB_BASE_COST = 22.27;
     private static final double ALB_LCU_COST = 5.84;
     private static final double S3_STORAGE_PER_GB = 0.025;
@@ -47,99 +73,268 @@ public class CostEstimationService {
     private static final double CLOUDWATCH_BASE = 10.00;
     private static final double NAT_GATEWAY_COST = 32.40;
     private static final double DATA_TRANSFER_PER_GB = 0.109;
+    private static final double CLOUDFRONT_BASE = 15.00;
+    private static final double EKS_CLUSTER_HOURLY = 0.10;
+    private static final double API_GATEWAY_PER_MILLION_REQUESTS = 1.00;
+    private static final double LAMBDA_PRICE_PER_MILLION_REQUESTS = 0.20;
+    private static final double LAMBDA_PRICE_PER_GB_SECOND = 0.0000166667;
+    private static final double LAMBDA_DEFAULT_AVG_DURATION_MS = 200;
+    private static final long LAMBDA_DEFAULT_MONTHLY_INVOCATIONS = 1_000_000L;
 
-    public Map<String, Object> estimateCosts(UUID projectId, String environment) {
-        log.info("Estimating costs for project {} in env {}", projectId, environment);
+    // Platform-agnostic supporting services every project gets, priced
+    // directly below rather than through the generic optional-service loop -
+    // mirrors AIAssessmentService.SUPPORTING_CORE_SERVICES /
+    // TerraformService.SUPPORTING_CORE_SERVICES.
+    private static final Set<String> SUPPORTING_CORE_SERVICES = Set.of(
+            "VPC", "AURORA_POSTGRESQL", "ELASTICACHE_REDIS", "S3", "CLOUDFRONT", "CLOUDWATCH");
 
+    // Flat, clearly-caveated monthly baselines for optional AI-recommended
+    // services beyond the supporting core - genuinely usage-based services
+    // (SQS, EventBridge, Bedrock, etc.) get a light-usage estimate here
+    // rather than a workload-specific formula, since APMA has no real
+    // traffic data for a not-yet-deployed application.
+    private static final Map<String, Double> OPTIONAL_SERVICE_BASE_COST = Map.ofEntries(
+            Map.entry("SQS", 0.40),
+            Map.entry("SNS", 0.50),
+            Map.entry("DYNAMODB", 5.00),
+            Map.entry("WAF", 6.00),
+            Map.entry("KMS", 1.00),
+            Map.entry("EVENTBRIDGE", 1.00),
+            Map.entry("STEP_FUNCTIONS", 2.50),
+            Map.entry("BEDROCK", 10.00),
+            Map.entry("TEXTRACT", 5.00),
+            Map.entry("COMPREHEND", 5.00),
+            Map.entry("TRANSCRIBE", 5.00),
+            Map.entry("LAMBDA", 5.00)
+    );
+
+    public CostEstimationResult estimateCosts(UUID projectId, CostEstimationRequest request) {
+        log.info("Estimating AWS cost for project {} (region={}, environment={})",
+                projectId, request.region(), request.environment());
+
+        Project project = projectRepository.findById(projectId)
+                .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
         Assessment assessment = assessmentRepository
                 .findFirstByProjectIdOrderByCreatedAtDesc(projectId)
                 .orElseThrow(() -> new ResourceNotFoundException("Assessment for project", projectId));
 
-        AnalysisResult analysis = analysisResultRepository
-                .findFirstByProjectIdOrderByCreatedAtDesc(projectId)
-                .orElse(null);
-
+        String environment = request.environment() != null ? request.environment() : "dev";
         boolean isProd = "prod".equals(environment);
         boolean isStaging = "staging".equals(environment);
 
-        int desiredCount = isProd ? 3 : isStaging ? 2 : 1;
-        String cpuMemKey = isProd ? "2048_4096" : isStaging ? "1024_2048" : "512_1024";
-        String dbInstanceClass = isProd ? "db.r6g.large" : isStaging ? "db.t3.medium" : "db.t3.small";
-        boolean multiAZ = isProd;
+        RegionPricingCatalog.RegionInfo regionInfo = RegionPricingCatalog.get(request.region());
+        double mult = regionInfo.priceMultiplier();
 
-        double ecsCost = ECS_PRICING.getOrDefault(cpuMemKey, 18.79) * desiredCount;
-        double rdsCost = RDS_PRICING.getOrDefault(dbInstanceClass, 24.82) * (multiAZ ? 2 : 1);
-        double albCost = ALB_BASE_COST + (ALB_LCU_COST * (isProd ? 3 : 1));
-        double s3Cost = S3_STORAGE_PER_GB * (isProd ? 100 : 20);
-        double ecrCost = ECR_STORAGE_PER_GB * 5;
-        double cloudwatchCost = CLOUDWATCH_BASE * (isProd ? 3 : 1);
-        double natCost = NAT_GATEWAY_COST * (isProd ? 2 : 1);
-        double dataTransferCost = DATA_TRANSFER_PER_GB * (isProd ? 500 : 50);
+        Project.ComputePlatform platform = project.getTargetPlatform();
+        PlatformCatalog.PlatformInfo platformInfo = PlatformCatalog.get(platform);
 
-        double projectedTotal = ecsCost + rdsCost + albCost + s3Cost + ecrCost
-                + cloudwatchCost + natCost + dataTransferCost;
+        List<CostEstimationResult.CostLineItem> items = new ArrayList<>();
 
-        double complexityMultiplier = analysis != null ? analysis.getComplexityScore() : 3.0;
-        double currentTotal = estimateCurrentCosts(complexityMultiplier, isProd);
+        switch (platform) {
+            case ECS_FARGATE -> addEcsFargateCost(items, request, isProd, isStaging, mult);
+            case ECS_EC2 -> addEcsEc2Cost(items, request, isProd, isStaging, mult);
+            case EKS -> addEksCost(items, request, isProd, isStaging, mult);
+            case LAMBDA -> addLambdaCost(items, request, mult);
+            case EC2 -> addEc2Cost(items, request, isProd, isStaging, mult);
+        }
 
-        double monthlySavings = currentTotal - projectedTotal;
-        double annualSavings = monthlySavings * 12;
-        double savingsPercent = (monthlySavings / currentTotal) * 100;
-        // Break-even only makes sense when the migration actually saves money each
-        // month; otherwise there's no "even" to break, so surface null instead of
-        // a nonsensical negative/overflowing month count.
-        Integer breakEvenMonths = monthlySavings > 0
-                ? (int) Math.ceil(projectedTotal * 3 / monthlySavings)
-                : null;
+        if (platformInfo.usesAlb()) {
+            double albCost = (ALB_BASE_COST + (ALB_LCU_COST * (isProd ? 3 : 1))) * mult;
+            items.add(lineItem("Application Load Balancer", "HTTP/HTTPS ingress", "1", albCost));
+        }
 
-        Map<String, Object> costReport = new LinkedHashMap<>();
-        costReport.put("environment", environment);
+        if (platformInfo.requiresContainerImage()) {
+            double ecrCost = (ECR_STORAGE_PER_GB * 5) * mult;
+            items.add(lineItem("Amazon ECR", "Container image storage", "5 GB", ecrCost));
+        }
 
-        Map<String, Object> projected = new LinkedHashMap<>();
-        projected.put("ecs_fargate", round(ecsCost));
-        projected.put("rds_postgresql", round(rdsCost));
-        projected.put("alb", round(albCost));
-        projected.put("s3_storage", round(s3Cost));
-        projected.put("ecr_registry", round(ecrCost));
-        projected.put("cloudwatch", round(cloudwatchCost));
-        projected.put("nat_gateway", round(natCost));
-        projected.put("data_transfer", round(dataTransferCost));
-        projected.put("total", round(projectedTotal));
-        costReport.put("projectedMonthlyCost", projected);
+        String dbInstanceClass = request.dbInstanceClass() != null ? request.dbInstanceClass()
+                : (isProd ? "db.r6g.large" : isStaging ? "db.t3.medium" : "db.t3.small");
+        boolean multiAz = request.multiAz() != null ? request.multiAz() : isProd;
+        double rdsCost = RDS_PRICING.getOrDefault(dbInstanceClass, 24.82) * (multiAz ? 2 : 1) * mult;
+        items.add(lineItem("Aurora/RDS PostgreSQL", dbInstanceClass + (multiAz ? " (Multi-AZ)" : ""), "1", rdsCost));
 
-        Map<String, Object> current = new LinkedHashMap<>();
-        current.put("compute", round(currentTotal * 0.35));
-        current.put("database_licensing", round(currentTotal * 0.20));
-        current.put("storage", round(currentTotal * 0.10));
-        current.put("networking", round(currentTotal * 0.05));
-        current.put("os_licensing", round(currentTotal * 0.15));
-        current.put("maintenance_labor", round(currentTotal * 0.15));
-        current.put("total", round(currentTotal));
-        costReport.put("currentEstimatedCost", current);
+        String redisNodeType = isProd ? "cache.t3.medium" : isStaging ? "cache.t3.small" : "cache.t3.micro";
+        double redisCost = REDIS_PRICING.getOrDefault(redisNodeType, 12.41) * mult;
+        items.add(lineItem("ElastiCache Redis", redisNodeType, "1", redisCost));
 
-        Map<String, Object> savings = new LinkedHashMap<>();
-        savings.put("monthly", round(monthlySavings));
-        savings.put("annual", round(annualSavings));
-        savings.put("percent", round(savingsPercent));
-        savings.put("breakEvenMonths", breakEvenMonths);
-        costReport.put("savings", savings);
+        int storageGb = request.storageGb() != null ? request.storageGb() : (isProd ? 100 : 20);
+        double s3Cost = (S3_STORAGE_PER_GB * storageGb) * mult;
+        items.add(lineItem("Amazon S3", "Standard storage", storageGb + " GB", s3Cost));
+
+        double cloudfrontCost = CLOUDFRONT_BASE * (isProd ? 1.5 : 1.0) * mult;
+        items.add(lineItem("CloudFront", "CDN, light-moderate traffic", "1 distribution", cloudfrontCost));
+
+        double cloudwatchCost = (CLOUDWATCH_BASE * (isProd ? 3 : 1)) * mult;
+        items.add(lineItem("CloudWatch", "Dashboards, alarms, logs", "1", cloudwatchCost));
+
+        int natCount = request.natGatewayCount() != null ? request.natGatewayCount() : (isProd ? 2 : 1);
+        double natCost = (NAT_GATEWAY_COST * natCount) * mult;
+        items.add(lineItem("NAT Gateway", "Private subnet egress", String.valueOf(natCount), natCost));
+
+        double dataTransferCost = (DATA_TRANSFER_PER_GB * (isProd ? 500 : 50)) * mult;
+        items.add(lineItem("Data Transfer", "Outbound to internet", (isProd ? "500" : "50") + " GB", dataTransferCost));
+
+        Set<String> recommended = extractRecommendedServices(assessment);
+        for (String service : recommended) {
+            if (SUPPORTING_CORE_SERVICES.contains(service)) continue;
+            Double base = OPTIONAL_SERVICE_BASE_COST.get(service);
+            if (base != null) {
+                items.add(lineItem(titleCase(service), "Usage-based, light baseline", "-", base * mult));
+            }
+        }
+
+        double totalMonthly = items.stream().mapToDouble(CostEstimationResult.CostLineItem::monthlyCost).sum();
+        double finalTotal = totalMonthly;
+
+        List<CostEstimationResult.CostLineItem> finalItems = items.stream()
+                .map(i -> new CostEstimationResult.CostLineItem(i.service(), i.configuration(), i.quantity(),
+                        round(i.monthlyCost()), round(finalTotal > 0 ? (i.monthlyCost() / finalTotal) * 100 : 0)))
+                .toList();
+
+        List<CostEstimationResult.CostDriver> topDrivers = finalItems.stream()
+                .sorted(Comparator.comparingDouble(CostEstimationResult.CostLineItem::monthlyCost).reversed())
+                .limit(3)
+                .map(i -> new CostEstimationResult.CostDriver(i.service(), i.monthlyCost(), i.percentOfTotal()))
+                .toList();
 
         List<String> assumptions = new ArrayList<>();
-        assumptions.add("Pricing based on AWS ap-south-1 (Mumbai) region");
+        assumptions.add("AWS Region: " + regionInfo.displayName() + " (" + regionInfo.code() + ")");
+        assumptions.add("Target compute platform: " + platformInfo.displayLabel());
         assumptions.add("On-demand pricing (no Reserved Instances or Savings Plans)");
-        assumptions.add(desiredCount + " ECS task(s) running 24/7");
-        assumptions.add(dbInstanceClass + " RDS instance" + (multiAZ ? " with Multi-AZ" : ""));
+        assumptions.add(dbInstanceClass + " RDS/Aurora instance" + (multiAz ? " with Multi-AZ" : ""));
         assumptions.add("Data transfer estimated at " + (isProd ? "500" : "50") + " GB/month outbound");
-        costReport.put("assumptions", assumptions);
+        assumptions.add("Usage-based services (Lambda invocations, SQS, EventBridge, etc.) reflect a light-usage "
+                + "baseline, not a workload-specific projection");
 
+        return new CostEstimationResult(
+                regionInfo.code(),
+                regionInfo.displayName(),
+                environment,
+                platformInfo.displayLabel(),
+                finalItems,
+                round(totalMonthly),
+                round(totalMonthly * 12),
+                topDrivers,
+                assumptions,
+                buildOptimizationTips(platform, isProd),
+                "This is an estimated AWS cost based on the configured target architecture and assumptions "
+                        + "and is not a guaranteed AWS bill.",
+                "Approximate static pricing, ap-south-1 baseline with regional multipliers - 2026"
+        );
+    }
+
+    private void addEcsFargateCost(List<CostEstimationResult.CostLineItem> items, CostEstimationRequest request,
+                                    boolean isProd, boolean isStaging, double mult) {
+        int taskCount = request.taskCount() != null ? request.taskCount() : (isProd ? 3 : isStaging ? 2 : 1);
+        String cpuMemKey = isProd ? "2048_4096" : isStaging ? "1024_2048" : "512_1024";
+        double cost = ECS_PRICING.getOrDefault(cpuMemKey, 18.79) * taskCount * mult;
+        String[] cpuMem = cpuMemKey.split("_");
+        items.add(lineItem("Amazon ECS (Fargate)", cpuMem[0] + " CPU / " + cpuMem[1] + " MB, " + taskCount + " task(s)",
+                String.valueOf(taskCount), cost));
+    }
+
+    private void addEcsEc2Cost(List<CostEstimationResult.CostLineItem> items, CostEstimationRequest request,
+                                boolean isProd, boolean isStaging, double mult) {
+        int instanceCount = request.taskCount() != null ? request.taskCount() : (isProd ? 3 : isStaging ? 2 : 1);
+        String instanceType = request.instanceType() != null ? request.instanceType() : "t3.medium";
+        double cost = EC2_INSTANCE_PRICING.getOrDefault(instanceType, 30.37) * instanceCount * mult;
+        items.add(lineItem("Amazon ECS on EC2", instanceType + " x " + instanceCount, String.valueOf(instanceCount), cost));
+    }
+
+    private void addEksCost(List<CostEstimationResult.CostLineItem> items, CostEstimationRequest request,
+                             boolean isProd, boolean isStaging, double mult) {
+        double clusterCost = EKS_CLUSTER_HOURLY * 730 * mult;
+        items.add(lineItem("Amazon EKS Control Plane", "AWS-managed", "1 cluster", clusterCost));
+
+        int nodeCount = request.nodeCount() != null ? request.nodeCount() : (isProd ? 3 : isStaging ? 2 : 2);
+        String instanceType = request.instanceType() != null ? request.instanceType() : "t3.medium";
+        double nodeCost = EC2_INSTANCE_PRICING.getOrDefault(instanceType, 30.37) * nodeCount * mult;
+        items.add(lineItem("EKS Managed Node Group", instanceType + " x " + nodeCount, String.valueOf(nodeCount), nodeCost));
+    }
+
+    private void addLambdaCost(List<CostEstimationResult.CostLineItem> items, CostEstimationRequest request, double mult) {
+        long invocations = request.monthlyInvocations() != null ? request.monthlyInvocations() : LAMBDA_DEFAULT_MONTHLY_INVOCATIONS;
+        int memoryMb = request.lambdaMemoryMb() != null ? request.lambdaMemoryMb() : 512;
+        double avgDurationSeconds = LAMBDA_DEFAULT_AVG_DURATION_MS / 1000.0;
+        double gbSeconds = invocations * avgDurationSeconds * (memoryMb / 1024.0);
+        double requestCost = (invocations / 1_000_000.0) * LAMBDA_PRICE_PER_MILLION_REQUESTS * mult;
+        double computeCost = gbSeconds * LAMBDA_PRICE_PER_GB_SECOND * mult;
+        items.add(lineItem("AWS Lambda", memoryMb + " MB, ~" + (int) LAMBDA_DEFAULT_AVG_DURATION_MS + "ms avg duration",
+                String.format("%,d invocations/mo", invocations), requestCost + computeCost));
+
+        double apiGatewayCost = (invocations / 1_000_000.0) * API_GATEWAY_PER_MILLION_REQUESTS * mult;
+        items.add(lineItem("Amazon API Gateway", "HTTP API",
+                String.format("%,d requests/mo", invocations), apiGatewayCost));
+    }
+
+    private void addEc2Cost(List<CostEstimationResult.CostLineItem> items, CostEstimationRequest request,
+                             boolean isProd, boolean isStaging, double mult) {
+        int instanceCount = request.taskCount() != null ? request.taskCount() : (isProd ? 3 : isStaging ? 2 : 2);
+        String instanceType = request.instanceType() != null ? request.instanceType() : "t3.small";
+        double cost = EC2_INSTANCE_PRICING.getOrDefault(instanceType, 15.18) * instanceCount * mult;
+        items.add(lineItem("Amazon EC2", instanceType + " x " + instanceCount, String.valueOf(instanceCount), cost));
+    }
+
+    private List<String> buildOptimizationTips(Project.ComputePlatform platform, boolean isProd) {
         List<String> tips = new ArrayList<>();
-        tips.add("Use Fargate Spot for non-production: save up to 70%");
-        tips.add("Consider Reserved Instances for RDS: save up to 40%");
-        tips.add("Enable S3 Intelligent-Tiering for storage: save up to 30%");
-        tips.add("Use AWS Savings Plans for compute: save up to 25%");
-        costReport.put("optimizationTips", tips);
+        switch (platform) {
+            case ECS_FARGATE -> {
+                tips.add("Use Fargate Spot for non-production workloads: save up to 70% on compute");
+                tips.add("Right-size task CPU/memory based on actual CloudWatch utilization after go-live");
+            }
+            case ECS_EC2 -> {
+                tips.add("Consider Reserved Instances or a Savings Plan for the underlying EC2 capacity: save up to 40%");
+                tips.add("Use EC2 Spot capacity providers for fault-tolerant, non-production workloads");
+            }
+            case EKS -> {
+                tips.add("Consider Graviton (arm64) node groups for better price/performance where your images support it");
+                tips.add("Use Cluster Autoscaler or Karpenter to right-size node capacity to actual pod demand");
+            }
+            case LAMBDA -> {
+                tips.add("Right-size function memory - Lambda cost scales with memory x duration, not just duration");
+                tips.add("Use Provisioned Concurrency only where cold-start latency is genuinely business-critical - it's billed continuously");
+            }
+            case EC2 -> {
+                tips.add("Consider Reserved Instances or Savings Plans for steady-state capacity: save up to 40%");
+                tips.add("Use Auto Scaling to match capacity to actual demand rather than static sizing");
+            }
+        }
+        tips.add("Enable S3 Intelligent-Tiering for storage: save up to 30% on infrequently-accessed data");
+        if (isProd) {
+            tips.add("Review NAT Gateway usage - consider VPC endpoints for S3/DynamoDB to reduce data-processing charges");
+        }
+        return tips;
+    }
 
-        return costReport;
+    private CostEstimationResult.CostLineItem lineItem(String service, String configuration, String quantity, double monthlyCost) {
+        return new CostEstimationResult.CostLineItem(service, configuration, quantity, round(monthlyCost), 0);
+    }
+
+    // Mirrors AIAssessmentService.SUPPORTING_CORE_SERVICES / TerraformService's
+    // copy of the same extraction pattern - defensive fallback to the
+    // supporting core for assessments generated before this feature existed.
+    @SuppressWarnings("unchecked")
+    private Set<String> extractRecommendedServices(Assessment assessment) {
+        Map<String, Object> details = assessment.getDetailedFindings();
+        Set<String> services = new LinkedHashSet<>(SUPPORTING_CORE_SERVICES);
+        if (details != null && details.get("awsServicesRecommended") instanceof List<?> list) {
+            for (Object item : list) {
+                services.add(String.valueOf(item).toUpperCase().trim());
+            }
+        }
+        return services;
+    }
+
+    private String titleCase(String token) {
+        String[] parts = token.replace("_", " ").toLowerCase().split(" ");
+        StringBuilder sb = new StringBuilder();
+        for (String part : parts) {
+            if (part.isEmpty()) continue;
+            if (!sb.isEmpty()) sb.append(" ");
+            sb.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+        }
+        return sb.toString();
     }
 
     public Map<String, Object> generateMigrationGuide(UUID projectId) {
@@ -391,12 +586,13 @@ public class CostEstimationService {
         // ---- Cost tie-in: reuse the real, already-computed cost breakdown
         // rather than duplicating pricing logic here.
         try {
-            Map<String, Object> costs = estimateCosts(projectId, "dev");
+            CostEstimationResult costs = estimateCosts(projectId,
+                    CostEstimationRequest.defaultFor(RegionPricingCatalog.DEFAULT_REGION, "dev"));
             Map<String, Object> costSummary = new LinkedHashMap<>();
-            costSummary.put("monthlyEstimate", ((Map<?, ?>) costs.get("projectedMonthlyCost")).get("total"));
-            costSummary.put("note", "This is the dev-environment estimate for the fixed core architecture only, "
-                    + "before any additional AWS services this assessment recommended. See the Cost Estimation "
-                    + "page for the full breakdown and prod-environment figures.");
+            costSummary.put("monthlyEstimate", costs.monthlyCost());
+            costSummary.put("note", "This is the dev-environment AWS cost estimate for " + costs.platformLabel()
+                    + " in " + costs.regionDisplayName() + ". See the Cost Estimation page for the full "
+                    + "breakdown, other regions, and prod-environment figures.");
             guide.put("costSummary", costSummary);
         } catch (Exception e) {
             log.warn("Could not attach cost summary to migration guide for project {}: {}", projectId, e.getMessage());
@@ -460,11 +656,6 @@ public class CostEstimationService {
                     "php --version");
             default -> null;
         };
-    }
-
-    private double estimateCurrentCosts(double complexityScore, boolean isProd) {
-        double baseCost = isProd ? 3000 : 1500;
-        return baseCost * (complexityScore / 3.0) * 1.5;
     }
 
     private double round(double value) {

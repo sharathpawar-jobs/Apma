@@ -33,20 +33,26 @@ import java.util.stream.Collectors;
 @Slf4j
 public class AIAssessmentService {
 
-    // The only AWS services TerraformService knows how to actually provision.
-    // The prompt constrains the model to select from exactly this list for
+    // The only AWS services TerraformService knows how to actually provision,
+    // beyond the platform-driven compute layer (see PlatformCatalog) - this
+    // set is now purely optional/auxiliary services, never compute. The
+    // prompt constrains the model to select from exactly this list for
     // awsServicesRecommended - dynamism in *selection*, never in free-form
     // service naming, so Terraform generation can never drift from what the
-    // assessment describes (the bug class already found and fixed once this
-    // session for the fixed 9-module core).
+    // assessment describes.
     private static final Set<String> KNOWN_AWS_SERVICES = Set.of(
-            "VPC", "ALB", "ECS_FARGATE", "AURORA_POSTGRESQL", "ELASTICACHE_REDIS",
+            "VPC", "AURORA_POSTGRESQL", "ELASTICACHE_REDIS",
             "S3", "CLOUDFRONT", "CLOUDWATCH", "SQS", "SNS", "EVENTBRIDGE",
             "STEP_FUNCTIONS", "LAMBDA", "DYNAMODB", "WAF", "KMS",
             "BEDROCK", "TEXTRACT", "COMPREHEND", "TRANSCRIBE");
 
-    private static final Set<String> FIXED_CORE_SERVICES = Set.of(
-            "VPC", "ALB", "ECS_FARGATE", "AURORA_POSTGRESQL", "ELASTICACHE_REDIS",
+    // Platform-agnostic supporting services every project gets regardless of
+    // compute choice. Compute (ECS Fargate/ECS-EC2/EKS/Lambda/EC2) is
+    // deliberately NOT part of this set - it's driven entirely by
+    // Project.getTargetPlatform() via PlatformCatalog, never by the AI's
+    // awsServicesRecommended list. See PlatformCatalog for the compute side.
+    private static final Set<String> SUPPORTING_CORE_SERVICES = Set.of(
+            "VPC", "AURORA_POSTGRESQL", "ELASTICACHE_REDIS",
             "S3", "CLOUDFRONT", "CLOUDWATCH");
 
     @Nullable
@@ -401,7 +407,7 @@ public class AIAssessmentService {
 
     private String buildAssessmentPrompt(Project project, AnalysisResult analysis) {
         String repositoryFacts = formatRepositoryFacts(analysis);
-        String platformLabel = platformDescription(project.getTargetPlatform());
+        PlatformCatalog.PlatformInfo platformInfo = PlatformCatalog.get(project.getTargetPlatform());
 
         return String.format("""
                 You are an expert AWS cloud architect specializing in application modernization,
@@ -413,22 +419,19 @@ public class AIAssessmentService {
                 infrastructure, tooling, or environments that are not present in the repository.
 
                 The target infrastructure that will actually be provisioned (via generated Terraform)
-                has a fixed core, so ground your reasoning in it rather than proposing a different
-                one: an Application Load Balancer and Amazon ECS Fargate for compute, running in a
-                private VPC subnet across multiple Availability Zones; Aurora PostgreSQL (Serverless
-                v2) for the database with credentials in Secrets Manager; ElastiCache Redis for
-                caching; S3 for object storage; CloudFront as the CDN in front of the ALB; and
-                CloudWatch dashboards/alarms for monitoring. Beyond this fixed core, you may
-                additionally recommend other AWS services ONLY from the closed list given in
-                awsServicesRecommended below, and only when the repository gives concrete evidence
-                supporting them - each additional service you add will actually be provisioned by
-                generated Terraform, so an unjustified addition produces real unused infrastructure.
-
-                Separately, the customer has already selected %s as their target compute/orchestration
-                platform for this migration - this is a longer-term platform decision, independent of
-                the fixed ECS/Fargate Terraform core described above (which this release always
-                generates regardless of that choice). Only kubernetesAssessment below concerns this
-                platform decision; every other field should still reason about the fixed core.
+                has two parts, so ground your reasoning in both rather than proposing something
+                different. The supporting core is always the same regardless of platform choice:
+                Aurora PostgreSQL (Serverless v2) for the database with credentials in Secrets Manager,
+                ElastiCache Redis for caching, S3 for object storage, CloudFront as the CDN, and
+                CloudWatch dashboards/alarms for monitoring - all running in a private VPC across
+                multiple Availability Zones. The compute layer is driven entirely by the customer's
+                actual platform selection for this migration: %s. Every field below - especially
+                targetArchitecture.compute and kubernetesAssessment - must describe this actual
+                compute layer, not a generic assumption. Beyond this core, you may additionally
+                recommend other AWS services ONLY from the closed list given in awsServicesRecommended
+                below, and only when the repository gives concrete evidence supporting them - each
+                additional service you add will actually be provisioned by generated Terraform, so an
+                unjustified addition produces real unused infrastructure.
 
                 ## Application Details
                 - Name: %s
@@ -452,10 +455,10 @@ public class AIAssessmentService {
                   "riskLevel": "LOW|MEDIUM|HIGH|CRITICAL",
                   "summary": "5-7 sentences. State the recommended strategy, then explicitly tie at
                     least three architecture decisions to specific Well-Architected pillars - e.g. why
-                    Multi-AZ Aurora and ECS across AZs improves Reliability, why private subnets plus
-                    Secrets Manager improves Security, why Fargate autoscaling improves both Performance
-                    Efficiency and Cost Optimization, why CloudWatch dashboards/alarms support
-                    Operational Excellence. Also name 1-2 concrete risk factors specific to THIS
+                    Multi-AZ Aurora and a compute layer distributed across AZs improves Reliability, why
+                    private subnets plus Secrets Manager improves Security, why the compute layer's
+                    autoscaling improves both Performance Efficiency and Cost Optimization, why CloudWatch
+                    dashboards/alarms support Operational Excellence. Also name 1-2 concrete risk factors specific to THIS
                     application (referencing its actual complexity score, test coverage, detected
                     frameworks, or repository facts above - not generic boilerplate) and how the
                     migration plan mitigates them.",
@@ -473,13 +476,13 @@ public class AIAssessmentService {
                     }
                   ],
                   "targetArchitecture": {
-                    "compute": "ECS Fargate",
+                    "compute": "%s",
                     "database": "Aurora PostgreSQL (Serverless v2)",
                     "cache": "ElastiCache Redis",
                     "storage": "S3",
                     "cdn": "CloudFront",
                     "monitoring": "CloudWatch",
-                    "networking": "VPC, Multi-AZ private subnets, ALB"
+                    "networking": "%s"
                   },
                   "migrationPhases": [
                     {
@@ -544,7 +547,7 @@ public class AIAssessmentService {
                     {"phase": 4, "name": "AWS Migration", "focus": "1 sentence"},
                     {"phase": 5, "name": "Optimization", "focus": "1 sentence"}
                   ],
-                  "awsServicesRecommended": ["VPC","ALB","ECS_FARGATE","AURORA_POSTGRESQL","ELASTICACHE_REDIS","S3","CLOUDFRONT","CLOUDWATCH"]
+                  "awsServicesRecommended": ["VPC","AURORA_POSTGRESQL","ELASTICACHE_REDIS","S3","CLOUDFRONT","CLOUDWATCH"]
                 }
 
                 Provide 6-8 recommendations in total, and make sure across all of them you cover at
@@ -553,8 +556,9 @@ public class AIAssessmentService {
                 cost and containerization.
 
                 Provide 4-6 migrationPhases that respect real infrastructure dependencies, in this
-                order: (1) containerize the application, (2) provision the target infrastructure
-                (VPC/networking/ECS) BEFORE any phase that migrates data into it - you cannot migrate
+                order: (1) prepare the application for the selected compute layer, (2) provision the
+                target infrastructure (VPC/networking/compute) BEFORE any phase that migrates data
+                into it - you cannot migrate
                 a database into infrastructure that doesn't exist yet, (3) migrate the database into
                 the now-provisioned Aurora instance, (4) wire up CI/CD and observability, (5) test,
                 (6) cut over traffic gradually. Merge or split these where it makes sense for THIS
@@ -562,20 +566,25 @@ public class AIAssessmentService {
                 before the infrastructure phase it depends on. Phase durations should sum to
                 approximately estimatedEffortWeeks.
 
-                awsServicesRecommended is a closed enum - it MUST always contain exactly these 8 core
-                values: VPC, ALB, ECS_FARGATE, AURORA_POSTGRESQL, ELASTICACHE_REDIS, S3, CLOUDFRONT,
-                CLOUDWATCH. You MAY additionally include any of: SQS, SNS, EVENTBRIDGE, STEP_FUNCTIONS,
-                LAMBDA, DYNAMODB, WAF, KMS, BEDROCK, TEXTRACT, COMPREHEND, TRANSCRIBE - but ONLY when
-                the repository facts or a specific recommendation above justifies it. Never invent a
-                service name outside this exact list; anything else will be silently discarded. If you
-                include BEDROCK, TEXTRACT, COMPREHEND, or TRANSCRIBE here, there must be a matching
-                entry in aiModernizationOpportunities explaining why. aiModernizationOpportunities
-                should be an empty array if nothing in the codebase genuinely supports any of these -
-                do not force a recommendation to fill the array.
+                awsServicesRecommended is a closed enum - it MUST always contain exactly these 6 core
+                support values: VPC, AURORA_POSTGRESQL, ELASTICACHE_REDIS, S3, CLOUDFRONT, CLOUDWATCH.
+                (Compute - ECS/EKS/Lambda/EC2 - is driven entirely by the customer's platform selection
+                described above, never by this list - do not include ECS_FARGATE, ALB, or EKS here.)
+                You MAY additionally include any of: SQS, SNS, EVENTBRIDGE, STEP_FUNCTIONS, LAMBDA,
+                DYNAMODB, WAF, KMS, BEDROCK, TEXTRACT, COMPREHEND, TRANSCRIBE - but ONLY when the
+                repository facts or a specific recommendation above justifies it. LAMBDA here means an
+                auxiliary serverless function alongside the selected compute platform (e.g. an async
+                worker next to an ECS app) - if the selected platform above is already AWS Lambda,
+                do not also include LAMBDA here, that would be redundant with the platform itself.
+                Never invent a service name outside this exact list; anything else will be silently
+                discarded. If you include BEDROCK, TEXTRACT, COMPREHEND, or TRANSCRIBE here, there
+                must be a matching entry in aiModernizationOpportunities explaining why.
+                aiModernizationOpportunities should be an empty array if nothing in the codebase
+                genuinely supports any of these - do not force a recommendation to fill the array.
 
                 Provide the assessment as valid JSON only - no prose before or after the JSON object.
                 """,
-                platformLabel,
+                platformInfo.promptGuidance(),
                 project.getName(),
                 analysis.getPrimaryLanguage(),
                 analysis.getTotalFiles(),
@@ -585,16 +594,10 @@ public class AIAssessmentService {
                 analysis.getHasTests(),
                 analysis.getFrameworksDetected(),
                 repositoryFacts,
-                platformLabel
+                platformInfo.targetArchitectureCompute(),
+                platformInfo.targetArchitectureNetworking(),
+                platformInfo.displayLabel()
         );
-    }
-
-    private String platformDescription(Project.ComputePlatform platform) {
-        return switch (platform) {
-            case EKS -> "Amazon EKS (Kubernetes)";
-            case LAMBDA -> "AWS Lambda (serverless)";
-            case ECS_FARGATE -> "Amazon ECS (Fargate)";
-        };
     }
 
     // File paths originate from the customer's own repository (P1 fix) - an
@@ -723,6 +726,9 @@ public class AIAssessmentService {
         Map<String, Object> scores = parseMapSafe(parsed.get("scores"), "scores");
         scores.putAll(computeDeterministicScores(analysis));
 
+        Map<String, Object> targetArchitecture = parseMapSafe(parsed.get("targetArchitecture"), "targetArchitecture");
+        normalizeTargetArchitecture(targetArchitecture, project.getTargetPlatform());
+
         Assessment assessment = Assessment.builder()
                 .project(project)
                 .modernizationStrategy(parseStrategySafe((String) parsed.get("modernizationStrategy")))
@@ -730,7 +736,7 @@ public class AIAssessmentService {
                 .estimatedEffortWeeks(parseEstimatedEffortWeeksSafe(parsed.get("estimatedEffortWeeks")))
                 .riskLevel(parseRiskLevelSafe((String) parsed.get("riskLevel")))
                 .summary((String) parsed.get("summary"))
-                .targetArchitecture(parseMapSafe(parsed.get("targetArchitecture"), "targetArchitecture"))
+                .targetArchitecture(targetArchitecture)
                 .migrationPhases(parseListOfMapsSafe(parsed.get("migrationPhases"), "migrationPhases"))
                 .scores(scores)
                 .detailedFindings(extractDetailedFindings(parsed))
@@ -759,7 +765,20 @@ public class AIAssessmentService {
         return assessment;
     }
 
+    // Force-overwrites compute/networking with PlatformCatalog's authoritative
+    // values regardless of what the model returned. Prompt instructions alone
+    // are never a 100% guarantee - this makes "AI describes a different
+    // platform than what was selected" structurally impossible for this
+    // field, the same way ArchitectureDiagram.tsx no longer trusts this
+    // string on the frontend either.
+    private void normalizeTargetArchitecture(Map<String, Object> targetArchitecture, Project.ComputePlatform platform) {
+        PlatformCatalog.PlatformInfo info = PlatformCatalog.get(platform);
+        targetArchitecture.put("compute", info.targetArchitectureCompute());
+        targetArchitecture.put("networking", info.targetArchitectureNetworking());
+    }
+
     private Assessment generateMockAssessment(Project project, AnalysisResult analysis) {
+        PlatformCatalog.PlatformInfo platformInfo = PlatformCatalog.get(project.getTargetPlatform());
         Map<String, Object> mockScores = new LinkedHashMap<>(Map.of(
                 "overallModernizationScore", 68,
                 "microservicesReadiness", 55,
@@ -781,13 +800,13 @@ public class AIAssessmentService {
                 .riskLevel(Assessment.RiskLevel.MEDIUM)
                 .summary("Application is suitable for modernization using a refactoring strategy. "
                         + "The codebase has moderate complexity and can be incrementally migrated to "
-                        + "a containerized microservices architecture on AWS ECS Fargate.")
+                        + "a modernized architecture on " + platformInfo.displayLabel() + ".")
                 .targetArchitecture(Map.of(
-                        "compute", "ECS Fargate",
+                        "compute", platformInfo.targetArchitectureCompute(),
                         "database", "Aurora PostgreSQL",
                         "cache", "ElastiCache Redis",
                         "storage", "S3",
-                        "loadBalancer", "Application Load Balancer",
+                        "loadBalancer", platformInfo.usesAlb() ? "Application Load Balancer" : "Amazon API Gateway",
                         "cdn", "CloudFront",
                         "monitoring", "CloudWatch + X-Ray"
                 ))
@@ -894,6 +913,21 @@ public class AIAssessmentService {
             }
         }
 
+        // microservicesDecomposition.candidateServices is otherwise a raw,
+        // unvalidated passthrough - if the model ever omits it (or returns a
+        // differently-shaped object), the frontend's unconditional .map()
+        // over it throws "Cannot read properties of undefined (reading
+        // 'map')" and the whole results page fails to render. Normalize it
+        // here so a malformed response degrades to "no candidates shown"
+        // instead of crashing the page.
+        if (details.get("microservicesDecomposition") instanceof Map<?, ?> decomposition
+                && !(decomposition.get("candidateServices") instanceof List)) {
+            Map<String, Object> normalized = new LinkedHashMap<>((Map<String, Object>) decomposition);
+            normalized.put("candidateServices", List.of());
+            details.put("microservicesDecomposition", normalized);
+            log.warn("Assessment response's microservicesDecomposition was missing a valid candidateServices list - defaulted to empty");
+        }
+
         Set<String> validated = new LinkedHashSet<>();
         Object rawServices = parsed.get("awsServicesRecommended");
         if (rawServices instanceof List<?> list) {
@@ -906,9 +940,9 @@ public class AIAssessmentService {
                 }
             }
         }
-        // The fixed core is always actually provisioned regardless of what the
-        // model returned, so it must always be reflected here too.
-        validated.addAll(FIXED_CORE_SERVICES);
+        // The supporting core is always actually provisioned regardless of
+        // what the model returned, so it must always be reflected here too.
+        validated.addAll(SUPPORTING_CORE_SERVICES);
         details.put("awsServicesRecommended", new ArrayList<>(validated));
 
         return details;
@@ -926,7 +960,8 @@ public class AIAssessmentService {
                 "boundedContexts", "Mock data: decomposition candidates based on typical domain boundaries."));
         details.put("containerizationAssessment", "Mock data: no Dockerfile detected; configuration is partially externalized.");
         details.put("kubernetesAssessment", Map.of("reasoning",
-                "Mock data: " + platformDescription(project.getTargetPlatform()) + " is a reasonable fit for this workload's scale."));
+                "Mock data: " + PlatformCatalog.get(project.getTargetPlatform()).displayLabel()
+                        + " is a reasonable fit for this workload's scale."));
         details.put("codeQualityAssessment", "Mock data: moderate complexity, no major code smells flagged.");
         details.put("securityAssessment", "Mock data: static scan found no hardcoded-credential patterns.");
         details.put("apiMaturityAssessment", "Mock data: REST APIs present without explicit versioning.");
@@ -943,7 +978,7 @@ public class AIAssessmentService {
                 Map.of("phase", 3, "name", "Microservices Decomposition", "focus", "Extract the candidate services above"),
                 Map.of("phase", 4, "name", "AWS Migration", "focus", "Provision infrastructure and migrate data"),
                 Map.of("phase", 5, "name", "Optimization", "focus", "Tune cost, performance, and reliability")));
-        details.put("awsServicesRecommended", new ArrayList<>(FIXED_CORE_SERVICES));
+        details.put("awsServicesRecommended", new ArrayList<>(SUPPORTING_CORE_SERVICES));
         return details;
     }
 

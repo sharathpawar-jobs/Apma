@@ -11,6 +11,7 @@ import JSZip from 'jszip';
 import type { Project, TerraformGenerationResult } from '../types';
 import { PLATFORM_OPTIONS, platformMeta, type ComputePlatform } from '../constants/targetPlatform';
 import TerraformSecurityFindingsPanel from '../components/assessment/TerraformSecurityFindingsPanel';
+import { titleCase } from '../utils/format';
 
 const TERRAFORM_ONLY_PATTERN = /\.(tf|tfvars\.example)$/;
 
@@ -211,16 +212,54 @@ export default function Infrastructure() {
             </button>
           </div>
 
-          {/* Architecture validation */}
+          {/* Architecture-to-Terraform traceability - for every component this
+              platform's target architecture shows, whether Terraform was
+              actually required and actually generated to back it. A
+              REVIEW_REQUIRED row means this package is not deployment-ready,
+              regardless of what Static Validation below reports on its own. */}
           <div id="architecture-validation-section" className={`card p-4 mb-6 border ${result.architectureConsistent ? 'border-green-200 bg-green-50' : 'border-amber-200 bg-amber-50'}`}>
-            <div className="flex items-start gap-2">
+            <div className="flex items-start gap-2 mb-3">
               {result.architectureConsistent
                 ? <CheckCircle2 size={16} className="text-green-600 flex-shrink-0 mt-0.5" />
                 : <AlertTriangle size={16} className="text-amber-600 flex-shrink-0 mt-0.5" />}
               <div>
-                <p className="text-sm font-medium text-gray-900">Architecture Validation</p>
+                <p className="text-sm font-medium text-gray-900">Architecture-to-Terraform Traceability</p>
                 <p className={`text-sm mt-0.5 ${result.architectureConsistent ? 'text-green-800' : 'text-amber-800'}`}>{result.architectureNote}</p>
               </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-gray-500 uppercase border-b border-gray-200">
+                    <th className="pb-2 pr-4">Component</th>
+                    <th className="pb-2 pr-4">Architecture</th>
+                    <th className="pb-2 pr-4">Terraform Required</th>
+                    <th className="pb-2 pr-4">Terraform Generated</th>
+                    <th className="pb-2">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {(result.traceabilityMatrix || []).map((row) => (
+                    <tr key={row.component}>
+                      <td className="py-2 pr-4 font-medium text-gray-900">{row.component}</td>
+                      <td className="py-2 pr-4 text-gray-600">{row.architectureShown ? 'Yes' : 'No'}</td>
+                      <td className="py-2 pr-4 text-gray-600">{row.terraformRequired ? 'Yes' : 'No'}</td>
+                      <td className="py-2 pr-4 text-gray-600">{row.terraformGenerated ? 'Yes' : 'No'}</td>
+                      <td className="py-2">
+                        {row.status === 'OK' ? (
+                          <span className="inline-flex items-center gap-1 text-green-700 text-xs font-semibold">
+                            <CheckCircle2 size={12} /> OK
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-amber-700 text-xs font-semibold">
+                            <AlertTriangle size={12} /> Review Required
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
 
@@ -342,8 +381,4 @@ export default function Infrastructure() {
       )}
     </div>
   );
-}
-
-function titleCase(token: string): string {
-  return token.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }

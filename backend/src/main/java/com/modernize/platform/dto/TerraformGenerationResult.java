@@ -15,7 +15,8 @@ public record TerraformGenerationResult(
         boolean architectureConsistent,
         String architectureNote,
         List<String> recommendedServices,
-        List<String> fixedCoreServices
+        List<String> fixedCoreServices,
+        List<TraceabilityRow> traceabilityMatrix
 ) {
     public record ValidationResult(String status, List<ValidationCheck> checks, String disclaimer) {
     }
@@ -24,5 +25,17 @@ public record TerraformGenerationResult(
     }
 
     public record SecurityFinding(String file, String resource, String type, String severity, String message) {
+    }
+
+    // Architecture-to-Terraform traceability: for every component the target
+    // architecture shows for this platform, whether Terraform was actually
+    // required and actually generated to back it. status is "REVIEW_REQUIRED"
+    // when required != generated - the package must not be treated as
+    // deployment-ready while any row is in that state (see TerraformService's
+    // "Architecture-to-Terraform consistency" validation check).
+    public record TraceabilityRow(
+            String component, boolean architectureShown, boolean terraformRequired,
+            boolean terraformGenerated, String status
+    ) {
     }
 }

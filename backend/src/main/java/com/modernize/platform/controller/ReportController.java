@@ -2,6 +2,8 @@ package com.modernize.platform.controller;
 
 import com.modernize.platform.dto.AnalysisResponse;
 import com.modernize.platform.dto.AssessmentResponse;
+import com.modernize.platform.dto.CostEstimationRequest;
+import com.modernize.platform.dto.CostEstimationResult;
 import com.modernize.platform.dto.ProjectResponse;
 import com.modernize.platform.exception.ResourceNotFoundException;
 import com.modernize.platform.service.AIAssessmentService;
@@ -58,11 +60,24 @@ public class ReportController {
     }
 
     @GetMapping("/cost-estimation")
-    @Operation(summary = "Get cost estimation report")
-    public ResponseEntity<Map<String, Object>> getCostEstimation(
+    @Operation(summary = "Get AWS cost estimation report for the project's target architecture")
+    public ResponseEntity<CostEstimationResult> getCostEstimation(
             @PathVariable UUID projectId,
-            @RequestParam(defaultValue = "dev") String environment) {
-        return ResponseEntity.ok(costEstimationService.estimateCosts(projectId, environment));
+            @RequestParam(defaultValue = "ap-south-1") String region,
+            @RequestParam(defaultValue = "dev") String environment,
+            @RequestParam(required = false) Integer taskCount,
+            @RequestParam(required = false) String instanceType,
+            @RequestParam(required = false) Integer nodeCount,
+            @RequestParam(required = false) String dbInstanceClass,
+            @RequestParam(required = false) Boolean multiAz,
+            @RequestParam(required = false) Integer storageGb,
+            @RequestParam(required = false) Integer natGatewayCount,
+            @RequestParam(required = false) Long monthlyInvocations,
+            @RequestParam(required = false) Integer lambdaMemoryMb) {
+        CostEstimationRequest request = new CostEstimationRequest(
+                region, environment, taskCount, instanceType, nodeCount, dbInstanceClass,
+                multiAz, storageGb, natGatewayCount, monthlyInvocations, lambdaMemoryMb);
+        return ResponseEntity.ok(costEstimationService.estimateCosts(projectId, request));
     }
 
     @GetMapping("/migration-guide")

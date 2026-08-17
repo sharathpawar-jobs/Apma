@@ -284,12 +284,36 @@ export type RecommendationCategory =
   | 'COMPUTE' | 'DATABASE' | 'STORAGE' | 'NETWORKING'
   | 'SECURITY' | 'MONITORING' | 'CICD' | 'CONTAINERIZATION';
 
+export interface CostLineItem {
+  service: string;
+  configuration: string;
+  quantity: string;
+  monthlyCost: number;
+  percentOfTotal: number;
+}
+
+export interface CostDriver {
+  service: string;
+  monthlyCost: number;
+  percentOfTotal: number;
+}
+
+// AWS-only cost estimate for the project's target architecture - no
+// current/on-premise/legacy cost or savings concept (P1-adjacent fix, see
+// backend CostEstimationResult).
 export interface CostEstimation {
-  currentMonthlyCost: Record<string, number>;
-  projectedMonthlyCost: Record<string, number>;
-  annualSavings: number;
-  savingsPercent: number;
-  breakEvenMonths: number;
+  region: string;
+  regionDisplayName: string;
+  environment: string;
+  platformLabel: string;
+  serviceBreakdown: CostLineItem[];
+  monthlyCost: number;
+  annualCost: number;
+  topCostDrivers: CostDriver[];
+  assumptions: string[];
+  optimizationTips: string[];
+  pricingDisclaimer: string;
+  pricingVersion: string;
 }
 
 export interface ServiceHealth {
@@ -322,6 +346,14 @@ export interface TerraformSecurityFinding {
   message: string;
 }
 
+export interface TerraformTraceabilityRow {
+  component: string;
+  architectureShown: boolean;
+  terraformRequired: boolean;
+  terraformGenerated: boolean;
+  status: 'OK' | 'REVIEW_REQUIRED';
+}
+
 export interface TerraformGenerationResult {
   files: Record<string, string>;
   resourceCount: number;
@@ -331,4 +363,5 @@ export interface TerraformGenerationResult {
   architectureNote: string;
   recommendedServices: string[];
   fixedCoreServices: string[];
+  traceabilityMatrix: TerraformTraceabilityRow[];
 }
