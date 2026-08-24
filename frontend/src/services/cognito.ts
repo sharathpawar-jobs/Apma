@@ -12,7 +12,7 @@ interface CognitoTokens {
   ExpiresIn: number;
 }
 
-interface AuthResult {
+export interface AuthResult {
   success: boolean;
   tokens?: CognitoTokens;
   error?: string;

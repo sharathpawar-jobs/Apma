@@ -1,10 +1,17 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { cognitoSignIn, cognitoRefreshToken, decodeToken } from '../services/cognito';
+import { cognitoSignIn, cognitoNewPassword, cognitoRefreshToken, decodeToken } from '../services/cognito';
 
 interface User {
   email: string;
   name: string;
+}
+
+export interface LoginResult {
+  success: boolean;
+  challengeName?: string;
+  session?: string;
+  error?: string;
 }
 
 interface AuthState {
@@ -15,10 +22,36 @@ interface AuthState {
   isAuthenticated: boolean;
   isLoading: boolean;
   error: string | null;
-  login: (email: string, password: string) => Promise<boolean>;
+  login: (email: string, password: string) => Promise<LoginResult>;
+  completeNewPassword: (session: string, email: string, newPassword: string) => Promise<LoginResult>;
   logout: () => void;
   refresh: () => Promise<boolean>;
   clearError: () => void;
+}
+
+function applyTokens(
+  set: (partial: Partial<AuthState>) => void,
+  email: string,
+  tokens: { IdToken: string; RefreshToken: string },
+) {
+  const decoded = decodeToken(tokens.IdToken);
+  const groups: string[] = decoded?.['cognito:groups'] || [];
+  const role = groups.includes('ADMIN') ? 'ADMIN'
+             : groups.includes('ANALYST') ? 'ANALYST'
+             : groups.includes('VIEWER') ? 'VIEWER'
+             : 'VIEWER';
+  set({
+    user: {
+      email: decoded?.email || email,
+      name: decoded?.name || decoded?.email || email.split('@')[0],
+    },
+    token: tokens.IdToken,
+    refreshToken: tokens.RefreshToken,
+    isAuthenticated: true,
+    role,
+    isLoading: false,
+    error: null,
+  });
 }
 
 export const useAuthStore = create<AuthState>()(
@@ -37,29 +70,30 @@ export const useAuthStore = create<AuthState>()(
         const result = await cognitoSignIn(email, password);
 
         if (result.success && result.tokens) {
-          const decoded = decodeToken(result.tokens.IdToken);
-          const groups: string[] = decoded?.['cognito:groups'] || [];
-          const role = groups.includes('ADMIN') ? 'ADMIN'
-                     : groups.includes('ANALYST') ? 'ANALYST'
-                     : groups.includes('VIEWER') ? 'VIEWER'
-                     : 'VIEWER';
-          set({
-            user: {
-              email: decoded?.email || email,
-              name: decoded?.name || decoded?.email || email.split('@')[0],
-            },
-            token: result.tokens.IdToken,
-            refreshToken: result.tokens.RefreshToken,
-            isAuthenticated: true,
-            role,
-            isLoading: false,
-            error: null,
-          });
-          return true;
+          applyTokens(set, email, result.tokens);
+          return { success: true };
+        }
+
+        if (result.challengeName === 'NEW_PASSWORD_REQUIRED' && result.session) {
+          set({ isLoading: false, error: null });
+          return { success: false, challengeName: result.challengeName, session: result.session };
         }
 
         set({ isLoading: false, error: result.error || 'Login failed' });
-        return false;
+        return { success: false, error: result.error || 'Login failed' };
+      },
+
+      completeNewPassword: async (session: string, email: string, newPassword: string) => {
+        set({ isLoading: true, error: null });
+        const result = await cognitoNewPassword(session, email, newPassword);
+
+        if (result.success && result.tokens) {
+          applyTokens(set, email, result.tokens);
+          return { success: true };
+        }
+
+        set({ isLoading: false, error: result.error || 'Could not set new password' });
+        return { success: false, error: result.error || 'Could not set new password' };
       },
 
       logout: () => {
