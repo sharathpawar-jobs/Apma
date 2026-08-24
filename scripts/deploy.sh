@@ -24,7 +24,7 @@ SERVICE="apma-dev"
 FAMILY="apma-dev"
 S3_BUCKET="apma-dev-frontend"
 CLOUDFRONT_DIST_ID="E1KOBOMTJXY0W8"
-ALB_HEALTH_URL="http://apma-dev-1543321500.$REGION.elb.amazonaws.com/actuator/health"
+ALB_HEALTH_URL="http://apma-dev-80023201.$REGION.elb.amazonaws.com/actuator/health"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRATCH="${TMPDIR:-/tmp}/apma-deploy-$$"
