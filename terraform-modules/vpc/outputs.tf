@@ -24,6 +24,11 @@ output "internet_gateway_id" {
 }
 
 output "nat_gateway_id" {
-  description = "NAT Gateway ID"
-  value       = var.enable_nat_gateway ? aws_nat_gateway.main[0].id : null
+  description = "First NAT Gateway ID, if any (kept for backward compatibility - see nat_gateway_ids for the full list when nat_gateway_count > 1)"
+  value       = length(aws_nat_gateway.main) > 0 ? aws_nat_gateway.main[0].id : null
+}
+
+output "nat_gateway_ids" {
+  description = "IDs of all provisioned NAT Gateways (one per AZ, up to nat_gateway_count)"
+  value       = aws_nat_gateway.main[*].id
 }

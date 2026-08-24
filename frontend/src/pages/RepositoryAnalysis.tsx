@@ -1,12 +1,19 @@
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { analysisApi, projectApi } from '../services/api';
+import { analysisApi, projectApi, assessmentApi } from '../services/api';
 import { FileCode, Database, TestTube, Layers, Loader2, RefreshCw, AlertTriangle } from 'lucide-react';
-import type { AnalysisResult, Project } from '../types';
+import type { AnalysisResult, Assessment, Project } from '../types';
 import { useEffect } from 'react';
 import PipelineProgress from '../components/PipelineProgress';
 import { REPOSITORY_ANALYSIS_STAGES, repositoryAnalysisStageState } from '../constants/pipelineStages';
 import { usePipelineStartTime, usePipelineProgress, REPOSITORY_ANALYSIS_PHASES } from '../hooks/usePipelineTiming';
+import ComplexityScoreGauge from '../components/repository-analysis/ComplexityScoreGauge';
+import ComplexityBreakdownChart from '../components/repository-analysis/ComplexityBreakdownChart';
+import ComplexityHotspotsTable from '../components/repository-analysis/ComplexityHotspotsTable';
+import CodeFindingsPanel from '../components/repository-analysis/CodeFindingsPanel';
+import NamingQualityPanel from '../components/repository-analysis/NamingQualityPanel';
+import SecurityFindingsPanel from '../components/assessment/SecurityFindingsPanel';
+import DependencyHealthPanel from '../components/assessment/DependencyHealthPanel';
 
 export default function RepositoryAnalysis() {
   const { id } = useParams<{ id: string }>();
@@ -68,6 +75,25 @@ export default function RepositoryAnalysis() {
   });
 
   const analysis: AnalysisResult | null = data?.data || null;
+
+  // namingQualityFindings lives on Assessment.deepFindings, not AnalysisResult
+  // - only fetched once the pipeline has produced an analysis to show.
+  const { data: assessmentData } = useQuery({
+    queryKey: ['assessment', id],
+    queryFn: async () => {
+      try {
+        return await assessmentApi.get(id!);
+      } catch (err: any) {
+        if (err?.response?.status === 404) return { data: null };
+        throw err;
+      }
+    },
+    enabled: !!id && id !== 'latest' && !!analysis,
+  });
+  const assessment: Assessment | null = assessmentData?.data || null;
+
+  const repositoryInventory = analysis?.architecturePattern?.repositoryInventory;
+  const complexityAnalysis = repositoryInventory?.complexityAnalysis;
 
   const retryMutation = useMutation({
     mutationFn: () => analysisApi.trigger(id!),
@@ -260,6 +286,48 @@ export default function RepositoryAnalysis() {
            'High complexity — requires careful phased approach'}
         </p>
       </div>
+
+      {/* Repository Complexity Score (0-100, evidence-based) - visually
+          distinct from and never conflated with the 1-10 bar above. */}
+      {complexityAnalysis && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+          <ComplexityScoreGauge result={complexityAnalysis} />
+          <ComplexityBreakdownChart result={complexityAnalysis} />
+        </div>
+      )}
+
+      {complexityAnalysis && complexityAnalysis.hotspots?.length > 0 && (
+        <div className="mb-6">
+          <ComplexityHotspotsTable hotspots={complexityAnalysis.hotspots} />
+        </div>
+      )}
+
+      {complexityAnalysis && complexityAnalysis.findings?.length > 0 && (
+        <div className="mb-6">
+          <CodeFindingsPanel findings={complexityAnalysis.findings} />
+        </div>
+      )}
+
+      {assessment?.deepFindings?.namingQualityFindings && assessment.deepFindings.namingQualityFindings.length > 0 && (
+        <div className="mb-6">
+          <NamingQualityPanel findings={assessment.deepFindings.namingQualityFindings} />
+        </div>
+      )}
+
+      {/* Previously computed server-side but only ever rendered on the AI
+          Assessment page - surfaced here too since this is the dedicated
+          Repository Analysis page. */}
+      {repositoryInventory && (
+        <>
+          <SecurityFindingsPanel findings={repositoryInventory.securityFindings} />
+          <DependencyHealthPanel
+            dependencyInventory={repositoryInventory.dependencyInventory}
+            eolFindings={repositoryInventory.eolFindings}
+            circularDependencies={repositoryInventory.circularDependencies}
+            riskScore={repositoryInventory.dependencyRiskScore}
+          />
+        </>
+      )}
 
       {/* Language Breakdown */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

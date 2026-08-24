@@ -32,9 +32,12 @@ class TerraformServiceTest {
     private TerraformService newService(ProjectRepository projectRepository,
                                          AssessmentRepository assessmentRepository,
                                          AnalysisResultRepository analysisResultRepository) {
+        InfrastructureConfigService infrastructureConfigService = new InfrastructureConfigService(
+                projectRepository, new com.fasterxml.jackson.databind.ObjectMapper());
         return new TerraformService(
                 projectRepository, assessmentRepository, analysisResultRepository,
-                new AppStackDetector(), new DockerfileService(), mock(CostEstimationService.class));
+                new AppStackDetector(), new DockerfileService(), mock(CostEstimationService.class),
+                infrastructureConfigService);
     }
 
     private Assessment assessmentWithSupportingCoreOnly(Project project) {

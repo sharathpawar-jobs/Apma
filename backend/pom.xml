@@ -115,6 +115,18 @@
             <version>${jgit.version}</version>
         </dependency>
 
+        <!-- Real AST parsing for Java source, used by RepositoryComplexityAnalyzer
+             for per-method cyclomatic complexity, long-method/long-class and
+             deep-nesting detection, and best-effort unused-import detection.
+             Pure-Java, no native deps. Only Java gets AST-based analysis -
+             every other supported language uses the existing text-scan
+             heuristics instead (see RepositoryComplexityAnalyzer). -->
+        <dependency>
+            <groupId>com.github.javaparser</groupId>
+            <artifactId>javaparser-core</artifactId>
+            <version>3.25.10</version>
+        </dependency>
+
         <!-- API Documentation -->
         <dependency>
             <groupId>org.springdoc</groupId>

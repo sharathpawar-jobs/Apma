@@ -59,25 +59,33 @@ public class ReportController {
         return ResponseEntity.ok(report);
     }
 
+    // No overrides accepted by default - the project's persisted
+    // InfrastructureConfig (see InfrastructureConfigService) is the
+    // authoritative source for region/sizing, so every caller (this page,
+    // the Executive Dashboard, the downloadable Report) sees the same
+    // numbers for the same project without having to agree on query params.
+    // The optional overrides below remain for a genuine one-off "what if"
+    // query and are never persisted.
     @GetMapping("/cost-estimation")
-    @Operation(summary = "Get AWS cost estimation report for the project's target architecture")
+    @Operation(summary = "Get AWS cost estimation for the project's target architecture, "
+            + "sourced from its persisted Infrastructure Configuration")
     public ResponseEntity<CostEstimationResult> getCostEstimation(
             @PathVariable UUID projectId,
-            @RequestParam(defaultValue = "ap-south-1") String region,
-            @RequestParam(defaultValue = "dev") String environment,
+            @RequestParam(required = false) String region,
             @RequestParam(required = false) Integer taskCount,
             @RequestParam(required = false) String instanceType,
             @RequestParam(required = false) Integer nodeCount,
-            @RequestParam(required = false) String dbInstanceClass,
-            @RequestParam(required = false) Boolean multiAz,
-            @RequestParam(required = false) Integer storageGb,
-            @RequestParam(required = false) Integer natGatewayCount,
             @RequestParam(required = false) Long monthlyInvocations,
-            @RequestParam(required = false) Integer lambdaMemoryMb) {
-        CostEstimationRequest request = new CostEstimationRequest(
-                region, environment, taskCount, instanceType, nodeCount, dbInstanceClass,
-                multiAz, storageGb, natGatewayCount, monthlyInvocations, lambdaMemoryMb);
-        return ResponseEntity.ok(costEstimationService.estimateCosts(projectId, request));
+            @RequestParam(required = false) Integer lambdaMemoryMb,
+            @RequestParam(required = false) Double dbMinCapacityAcu,
+            @RequestParam(required = false) Double dbMaxCapacityAcu,
+            @RequestParam(required = false) Integer dbInstanceCount,
+            @RequestParam(required = false) Integer storageGb,
+            @RequestParam(required = false) Integer natGatewayCount) {
+        CostEstimationRequest overrides = new CostEstimationRequest(
+                region, taskCount, instanceType, nodeCount, monthlyInvocations, lambdaMemoryMb,
+                dbMinCapacityAcu, dbMaxCapacityAcu, dbInstanceCount, storageGb, natGatewayCount);
+        return ResponseEntity.ok(costEstimationService.estimateCosts(projectId, overrides));
     }
 
     @GetMapping("/migration-guide")

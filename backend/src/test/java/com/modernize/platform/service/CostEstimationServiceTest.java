@@ -30,9 +30,11 @@ class CostEstimationServiceTest {
 
     private CostEstimationService newService(ProjectRepository projectRepository,
                                               AssessmentRepository assessmentRepository) {
+        InfrastructureConfigService infrastructureConfigService = new InfrastructureConfigService(
+                projectRepository, new com.fasterxml.jackson.databind.ObjectMapper());
         return new CostEstimationService(
                 assessmentRepository, mock(AnalysisResultRepository.class), projectRepository,
-                new AppStackDetector());
+                new AppStackDetector(), infrastructureConfigService);
     }
 
     private Assessment assessmentWithSupportingCoreOnly(Project project) {
@@ -62,8 +64,9 @@ class CostEstimationServiceTest {
         Assessment assessment = assessmentWithSupportingCoreOnly(project);
         CostEstimationService service = newService(projectRepoReturning(project), assessmentRepoReturning(projectId, assessment));
 
-        CostEstimationResult mumbai = service.estimateCosts(projectId, CostEstimationRequest.defaultFor("ap-south-1", "dev"));
-        CostEstimationResult virginia = service.estimateCosts(projectId, CostEstimationRequest.defaultFor("us-east-1", "dev"));
+        CostEstimationResult mumbai = service.estimateCosts(projectId);
+        CostEstimationResult virginia = service.estimateCosts(projectId,
+                new CostEstimationRequest("us-east-1", null, null, null, null, null, null, null, null, null, null));
 
         assertThat(mumbai.monthlyCost()).isNotEqualTo(virginia.monthlyCost());
         assertThat(mumbai.region()).isEqualTo("ap-south-1");
@@ -78,7 +81,7 @@ class CostEstimationServiceTest {
         Assessment assessment = assessmentWithSupportingCoreOnly(project);
         CostEstimationService service = newService(projectRepoReturning(project), assessmentRepoReturning(projectId, assessment));
 
-        CostEstimationResult result = service.estimateCosts(projectId, CostEstimationRequest.defaultFor("ap-south-1", "dev"));
+        CostEstimationResult result = service.estimateCosts(projectId);
 
         // Positive assertions - the AWS-only shape is present and populated.
         assertThat(result.monthlyCost()).isGreaterThan(0);
@@ -97,12 +100,12 @@ class CostEstimationServiceTest {
                 .targetPlatform(Project.ComputePlatform.ECS_FARGATE).build();
         Assessment assessment = assessmentWithSupportingCoreOnly(ecsProject);
         CostEstimationService ecsService = newService(projectRepoReturning(ecsProject), assessmentRepoReturning(projectId, assessment));
-        CostEstimationResult ecsResult = ecsService.estimateCosts(projectId, CostEstimationRequest.defaultFor("ap-south-1", "dev"));
+        CostEstimationResult ecsResult = ecsService.estimateCosts(projectId);
 
         Project eksProject = Project.builder().id(projectId).name("app")
                 .targetPlatform(Project.ComputePlatform.EKS).build();
         CostEstimationService eksService = newService(projectRepoReturning(eksProject), assessmentRepoReturning(projectId, assessment));
-        CostEstimationResult eksResult = eksService.estimateCosts(projectId, CostEstimationRequest.defaultFor("ap-south-1", "dev"));
+        CostEstimationResult eksResult = eksService.estimateCosts(projectId);
 
         assertThat(ecsResult.monthlyCost()).isNotEqualTo(eksResult.monthlyCost());
         assertThat(ecsResult.serviceBreakdown()).anySatisfy(item -> assertThat(item.service()).contains("Fargate"));
@@ -120,9 +123,9 @@ class CostEstimationServiceTest {
         CostEstimationService service = newService(projectRepoReturning(project), assessmentRepoReturning(projectId, assessment));
 
         CostEstimationResult oneTask = service.estimateCosts(projectId,
-                new CostEstimationRequest("ap-south-1", "dev", 1, null, null, null, null, null, null, null, null));
+                new CostEstimationRequest("ap-south-1", 1, null, null, null, null, null, null, null, null, null));
         CostEstimationResult fiveTasks = service.estimateCosts(projectId,
-                new CostEstimationRequest("ap-south-1", "dev", 5, null, null, null, null, null, null, null, null));
+                new CostEstimationRequest("ap-south-1", 5, null, null, null, null, null, null, null, null, null));
 
         assertThat(fiveTasks.monthlyCost()).isGreaterThan(oneTask.monthlyCost());
     }
@@ -135,7 +138,7 @@ class CostEstimationServiceTest {
         Assessment assessment = assessmentWithSupportingCoreOnly(project);
         CostEstimationService service = newService(projectRepoReturning(project), assessmentRepoReturning(projectId, assessment));
 
-        CostEstimationResult result = service.estimateCosts(projectId, CostEstimationRequest.defaultFor("ap-south-1", "dev"));
+        CostEstimationResult result = service.estimateCosts(projectId);
 
         assertThat(result.serviceBreakdown()).noneSatisfy(item -> assertThat(item.service()).contains("Load Balancer"));
         assertThat(result.serviceBreakdown()).noneSatisfy(item -> assertThat(item.service()).contains("ECR"));

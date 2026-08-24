@@ -50,6 +50,9 @@ export interface AnalysisResult {
   dependencies: Record<string, string>;
   frameworksDetected: Record<string, unknown>;
   complexityScore: number;
+  // Evidence-based 0-100 composite (RepositoryComplexityAnalyzer, backend) -
+  // distinct from complexityScore above (the original 1-10 heuristic).
+  repositoryComplexityScore?: number;
   databaseType: string;
   hasTests: boolean;
   testCoveragePercent?: number;
@@ -129,6 +132,39 @@ export interface RepositoryInventory {
   eolFindings: EolFinding[];
   circularDependencies: CircularDependency[];
   dependencyRiskScore: number;
+  complexityAnalysis?: RepositoryComplexityResult;
+}
+
+// Deterministic, evidence-based 0-100 Repository Complexity Score (see
+// RepositoryComplexityAnalyzer on the backend) - distinct from
+// AnalysisResult.complexityScore (the 1-10 heuristic). Java source gets real
+// AST-based metrics; every other language gets language-agnostic heuristics.
+export interface ComplexityFinding {
+  category: 'TODO_MARKER' | 'COMMENTED_CODE' | 'DEAD_CODE' | 'LONG_METHOD' | 'LONG_CLASS'
+    | 'DEEP_NESTING' | 'UNUSED_IMPORT' | 'DUPLICATION' | 'HIGH_CYCLOMATIC_COMPLEXITY';
+  severity: 'ERROR' | 'WARNING' | 'CODE_SMELL' | 'RECOMMENDATION';
+  file: string;
+  line?: number;
+  description: string;
+  recommendation: string;
+}
+
+export interface ComplexityHotspot {
+  filePath: string;
+  complexityScore: number;
+  primaryIssue: string;
+  severity: string;
+  modernizationImpact: string;
+  recommendation: string;
+}
+
+export interface RepositoryComplexityResult {
+  repositoryComplexityScore: number;
+  band: 'LOW' | 'MEDIUM' | 'HIGH' | 'VERY_HIGH';
+  weights: Record<string, number>;
+  componentScores: Record<string, number>;
+  findings: ComplexityFinding[];
+  hotspots: ComplexityHotspot[];
 }
 
 export interface Assessment {
@@ -170,6 +206,16 @@ export interface CodeQualityFinding {
   remediation: string;
 }
 
+// AI-driven, qualitative - naming/architectural judgment stays with the AI
+// (never deterministic code, see RepositoryComplexityAnalyzer's class
+// comment on the backend). Grounded in, but not a recomputation of, the
+// deterministic Repository Complexity Score above.
+export interface NamingQualityFinding {
+  aspect: 'CLASS_NAMING' | 'METHOD_NAMING' | 'PACKAGE_STRUCTURE' | 'RESPONSIBILITY_COHESION';
+  observation: string;
+  recommendation: string;
+}
+
 export interface RoadmapPhaseDetail {
   phase: number;
   name: string;
@@ -183,6 +229,7 @@ export interface RoadmapPhaseDetail {
 export interface DeepFindings {
   microservicesCandidates: MicroserviceCandidateDetail[];
   codeQualityFindings: CodeQualityFinding[];
+  namingQualityFindings?: NamingQualityFinding[];
   roadmapDetail: RoadmapPhaseDetail[];
 }
 
@@ -304,7 +351,6 @@ export interface CostDriver {
 export interface CostEstimation {
   region: string;
   regionDisplayName: string;
-  environment: string;
   platformLabel: string;
   serviceBreakdown: CostLineItem[];
   monthlyCost: number;
@@ -314,6 +360,37 @@ export interface CostEstimation {
   optimizationTips: string[];
   pricingDisclaimer: string;
   pricingVersion: string;
+}
+
+// The authoritative target-infrastructure record for a project - Target
+// Architecture, AWS Cost Estimation, Terraform Generation, the Executive
+// Dashboard, and the downloadable Report all read from this (see
+// InfrastructureConfigService on the backend). dbMinCapacityAcu/
+// dbMaxCapacityAcu/dbInstanceCount, not "instance class" - the only
+// database module APMA generates is Aurora Serverless v2. s3StorageClass/
+// s3StorageGb/ebsVolumeGb are Cost-Estimation inputs only - no Terraform
+// module exposes a storage-class or volume-size variable today.
+export interface InfrastructureConfig {
+  region: string;
+  taskCount?: number;
+  instanceType?: string;
+  nodeCount?: number;
+  autoScalingMin?: number;
+  autoScalingMax?: number;
+  monthlyInvocations?: number;
+  lambdaMemoryMb?: number;
+  lambdaTimeoutSeconds?: number;
+  dbMinCapacityAcu?: number;
+  dbMaxCapacityAcu?: number;
+  dbInstanceCount?: number;
+  backupRetentionDays?: number;
+  s3StorageClass?: string;
+  s3StorageGb?: number;
+  ebsVolumeGb?: number;
+  natGatewayCount?: number;
+  cloudfrontEnabled?: boolean;
+  wafEnabled?: boolean;
+  route53Enabled?: boolean;
 }
 
 export interface ServiceHealth {

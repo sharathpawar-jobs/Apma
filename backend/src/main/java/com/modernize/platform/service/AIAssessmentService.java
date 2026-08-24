@@ -298,6 +298,13 @@ public class AIAssessmentService {
                       "remediation": "1 sentence, actionable"
                     }
                   ],
+                  "namingQualityFindings": [
+                    {
+                      "aspect": "CLASS_NAMING|METHOD_NAMING|PACKAGE_STRUCTURE|RESPONSIBILITY_COHESION",
+                      "observation": "1-2 sentences, grounded in the repository facts above (class/package/controller counts, highest-complexity files) - do not invent specific identifier names you cannot see",
+                      "recommendation": "1 sentence, actionable"
+                    }
+                  ],
                   "roadmapDetail": [
                     {
                       "phase": 1,
@@ -315,6 +322,15 @@ public class AIAssessmentService {
                 score, class/method counts, test presence) - do not fabricate specific line numbers or
                 file names that aren't evidenced by the facts given; use general locations like
                 "controller layer" or "service layer" when a specific file isn't determinable.
+
+                Provide 2-4 namingQualityFindings. You are given a deterministic Repository Complexity
+                Score and its duplication/technical-debt/hotspot-file facts above as ground truth - do
+                not recompute or contradict them. Your naming/architectural judgment should reason FROM
+                them (e.g. reference the complexity band and hotspot files given above to explain why
+                the package structure likely reflects accumulated technical debt rather than deliberate
+                domain boundaries) rather than inventing specific class/method/variable names you
+                cannot actually see in the facts given - keep observations at the level the evidence
+                supports (package/module/layer), not fabricated identifiers.
 
                 Provide exactly 5 roadmapDetail phases matching this order: (1) Assessment &
                 Remediation, (2) Containerization, (3) Infrastructure Setup, (4) AWS Migration,
@@ -355,6 +371,8 @@ public class AIAssessmentService {
                 parseListOfMapsSafe(parsed.get("microservicesCandidates"), "microservicesCandidates"));
         deepFindings.put("codeQualityFindings",
                 parseListOfMapsSafe(parsed.get("codeQualityFindings"), "codeQualityFindings"));
+        deepFindings.put("namingQualityFindings",
+                parseListOfMapsSafe(parsed.get("namingQualityFindings"), "namingQualityFindings"));
         deepFindings.put("roadmapDetail",
                 parseListOfMapsSafe(parsed.get("roadmapDetail"), "roadmapDetail"));
         return deepFindings;
@@ -382,6 +400,11 @@ public class AIAssessmentService {
         deepFindings.put("codeQualityFindings", List.of(
                 Map.of("category", "TECH_DEBT", "description", "Mock data: no major code smells flagged.",
                         "location", "general", "remediation", "Mock data: none required.")
+        ));
+
+        deepFindings.put("namingQualityFindings", List.of(
+                Map.of("aspect", "PACKAGE_STRUCTURE", "observation", "Mock data: package structure not evaluated.",
+                        "recommendation", "Mock data: none required.")
         ));
 
         deepFindings.put("roadmapDetail", List.of(
@@ -658,7 +681,63 @@ public class AIAssessmentService {
                 shown++;
             }
         }
+
+        appendComplexityFacts(inventory, sb);
         return sb.toString();
+    }
+
+    // repositoryInventory.complexityAnalysis was stored as a real
+    // RepositoryComplexityResult object at write time, but a Map<String,Object>
+    // JSON-round-trip through Hibernate's jsonb column type when re-loaded from
+    // the database in a later request - handle both shapes rather than assume
+    // one, since which one this method sees depends on whether the same
+    // AnalysisResult instance is still in-memory from GitAnalyzerService.
+    @SuppressWarnings("unchecked")
+    private void appendComplexityFacts(Map<String, Object> inventory, StringBuilder sb) {
+        Object raw = inventory.get("complexityAnalysis");
+        Double score;
+        String band;
+        Double duplicationPercent;
+        List<String> topHotspotFiles;
+        long todoMarkerCount;
+
+        if (raw instanceof com.modernize.platform.dto.RepositoryComplexityResult result) {
+            score = result.repositoryComplexityScore();
+            band = result.band();
+            duplicationPercent = result.componentScores().get("duplication");
+            topHotspotFiles = result.hotspots().stream()
+                    .limit(3).map(com.modernize.platform.dto.RepositoryComplexityResult.ComplexityHotspot::filePath).toList();
+            todoMarkerCount = result.findings().stream().filter(f -> "TODO_MARKER".equals(f.category())).count();
+        } else if (raw instanceof Map<?, ?> map) {
+            Map<String, Object> resultMap = (Map<String, Object>) map;
+            score = resultMap.get("repositoryComplexityScore") instanceof Number n ? n.doubleValue() : null;
+            band = String.valueOf(resultMap.get("band"));
+            Object componentScores = resultMap.get("componentScores");
+            duplicationPercent = componentScores instanceof Map<?, ?> cs && cs.get("duplication") instanceof Number n
+                    ? n.doubleValue() : null;
+            List<Map<String, Object>> hotspots = (List<Map<String, Object>>) resultMap.getOrDefault("hotspots", List.of());
+            topHotspotFiles = hotspots.stream().limit(3)
+                    .map(h -> String.valueOf(h.get("filePath"))).toList();
+            List<Map<String, Object>> findingsList = (List<Map<String, Object>>) resultMap.getOrDefault("findings", List.of());
+            todoMarkerCount = findingsList.stream().filter(f -> "TODO_MARKER".equals(f.get("category"))).count();
+        } else {
+            sb.append("- Repository Complexity Score: not available for this analysis.\n");
+            return;
+        }
+
+        if (score == null) {
+            sb.append("- Repository Complexity Score: not available for this analysis.\n");
+            return;
+        }
+        sb.append("- Repository Complexity Score (deterministic, 0-100): ").append(String.format("%.1f", score))
+                .append(" (").append(band).append(")");
+        if (duplicationPercent != null) {
+            sb.append(", duplication: ").append(String.format("%.1f", duplicationPercent)).append("%");
+        }
+        sb.append(", TODO/FIXME/HACK markers: ").append(todoMarkerCount).append("\n");
+        if (!topHotspotFiles.isEmpty()) {
+            sb.append("- Highest-complexity files: ").append(String.join(", ", topHotspotFiles)).append("\n");
+        }
     }
 
     // Two additional Executive Dashboard scores, computed deterministically in

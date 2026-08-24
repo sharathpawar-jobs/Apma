@@ -1,7 +1,7 @@
 package com.modernize.platform.service;
 
-import com.modernize.platform.dto.CostEstimationRequest;
 import com.modernize.platform.dto.CostEstimationResult;
+import com.modernize.platform.dto.InfrastructureConfig;
 import com.modernize.platform.dto.TerraformGenerationResult;
 import com.modernize.platform.exception.ResourceNotFoundException;
 import com.modernize.platform.model.AnalysisResult;
@@ -37,6 +37,7 @@ public class TerraformService {
     private final AppStackDetector appStackDetector;
     private final DockerfileService dockerfileService;
     private final CostEstimationService costEstimationService;
+    private final InfrastructureConfigService infrastructureConfigService;
 
     @Value("${aws.region:ap-south-1}")
     private String awsRegion;
@@ -84,6 +85,13 @@ public class TerraformService {
         Project.ComputePlatform platform = project.getTargetPlatform();
         PlatformCatalog.PlatformInfo platformInfo = PlatformCatalog.get(platform);
 
+        // The same authoritative InfrastructureConfig Cost Estimation and the
+        // Architecture diagram read from - sizing/toggles generated below must
+        // never diverge from what the user configured on the Infrastructure
+        // page. `environment` stays a naming/tagging concern only (see
+        // providers.tf/tfvars) - it no longer drives any sizing default.
+        InfrastructureConfig config = infrastructureConfigService.getConfig(projectId);
+
         boolean needsArchiveProvider = recommendedServices.contains("LAMBDA")
                 || platform == Project.ComputePlatform.LAMBDA;
         boolean needsTlsProvider = platform == Project.ComputePlatform.EKS;
@@ -95,13 +103,13 @@ public class TerraformService {
         terraformFiles.put("versions.tf", generateVersionsTf(needsArchiveProvider, needsTlsProvider));
         terraformFiles.put("providers.tf", generateProvidersTf(projectName, environment));
         terraformFiles.put("main.tf", generateMainTf());
-        terraformFiles.put("networking.tf", generateNetworkingTf(platform));
+        terraformFiles.put("networking.tf", generateNetworkingTf(platform, config));
         terraformFiles.put("compute.tf", generateComputeTf(platform));
         terraformFiles.put("database.tf", generateDatabaseTf(platform));
         terraformFiles.put("storage.tf", generateStorageTf());
         terraformFiles.put("monitoring.tf", generateMonitoringTf(platform));
 
-        String securityTf = generateSecurityTf(recommendedServices);
+        String securityTf = generateSecurityTf(recommendedServices, config);
         if (!securityTf.isBlank()) {
             terraformFiles.put("security.tf", securityTf);
         }
@@ -114,9 +122,9 @@ public class TerraformService {
             terraformFiles.put("ai.tf", aiTf);
         }
 
-        terraformFiles.put("variables.tf", generateVariablesTf(environment, appStack, recommendedServices, platform));
-        terraformFiles.put("outputs.tf", generateOutputsTf(recommendedServices, platform));
-        terraformFiles.put("terraform.tfvars.example", generateTfvars(project, environment));
+        terraformFiles.put("variables.tf", generateVariablesTf(environment, appStack, recommendedServices, platform, config));
+        terraformFiles.put("outputs.tf", generateOutputsTf(recommendedServices, platform, config));
+        terraformFiles.put("terraform.tfvars.example", generateTfvars(project, environment, config));
 
         if (platformInfo.requiresContainerImage()) {
             terraformFiles.put("Dockerfile", dockerfileService.generate(appStack));
@@ -130,7 +138,7 @@ public class TerraformService {
 
         int resourceCount = countGeneratedResources(terraformFiles);
         List<TerraformGenerationResult.TraceabilityRow> traceabilityMatrix =
-                buildTraceabilityMatrix(platform, terraformFiles);
+                buildTraceabilityMatrix(platform, terraformFiles, config);
         TerraformGenerationResult.ValidationResult validation = validateTerraform(terraformFiles, traceabilityMatrix);
         List<TerraformGenerationResult.SecurityFinding> securityFindings = scanTerraformSecurity(terraformFiles);
 
@@ -311,17 +319,19 @@ public class TerraformService {
     // for every platform, but the origin CloudFront points at, and whether an
     // app-facing security group is needed at all, follow the compute layer -
     // see PlatformCatalog.usesAlb().
-    private String generateNetworkingTf(Project.ComputePlatform platform) {
+    private String generateNetworkingTf(Project.ComputePlatform platform, InfrastructureConfig config) {
         PlatformCatalog.PlatformInfo platformInfo = PlatformCatalog.get(platform);
+        boolean cloudfrontEnabled = !Boolean.FALSE.equals(config.cloudfrontEnabled());
         StringBuilder sb = new StringBuilder();
 
         sb.append("""
                 module "vpc" {
                   source = "../../terraform-modules/vpc"
 
-                  project_name = var.project_name
-                  environment  = var.environment
-                  vpc_cidr     = var.vpc_cidr
+                  project_name       = var.project_name
+                  environment        = var.environment
+                  vpc_cidr           = var.vpc_cidr
+                  nat_gateway_count  = var.nat_gateway_count
                 }
 
                 """);
@@ -355,15 +365,19 @@ public class TerraformService {
                       }
                     }
 
-                    module "cdn" {
-                      source = "../../terraform-modules/cloudfront"
-
-                      project_name       = var.project_name
-                      environment        = var.environment
-                      origin_domain_name = module.alb.dns_name
-                      price_class        = var.cloudfront_price_class
-                    }
                     """);
+            if (cloudfrontEnabled) {
+                sb.append("""
+                        module "cdn" {
+                          source = "../../terraform-modules/cloudfront"
+
+                          project_name       = var.project_name
+                          environment        = var.environment
+                          origin_domain_name = module.alb.dns_name
+                          price_class        = var.cloudfront_price_class
+                        }
+                        """);
+            }
         } else {
             sb.append("""
                     # Lambda is not VPC-attached by default (faster cold starts). If the
@@ -387,16 +401,20 @@ public class TerraformService {
                       }
                     }
 
-                    module "cdn" {
-                      source = "../../terraform-modules/cloudfront"
-
-                      project_name           = var.project_name
-                      environment            = var.environment
-                      origin_domain_name     = replace(module.api_gateway.api_endpoint, "https://", "")
-                      origin_protocol_policy = "https-only"
-                      price_class            = var.cloudfront_price_class
-                    }
                     """);
+            if (cloudfrontEnabled) {
+                sb.append("""
+                        module "cdn" {
+                          source = "../../terraform-modules/cloudfront"
+
+                          project_name           = var.project_name
+                          environment            = var.environment
+                          origin_domain_name     = replace(module.api_gateway.api_endpoint, "https://", "")
+                          origin_protocol_policy = "https-only"
+                          price_class            = var.cloudfront_price_class
+                        }
+                        """);
+            }
         }
 
         return sb.toString();
@@ -450,7 +468,9 @@ public class TerraformService {
                   health_check_path     = var.health_check_path
                   cpu                   = var.cpu
                   memory                = var.memory
-                  desired_count          = var.desired_count
+                  desired_count         = var.desired_count
+                  max_count             = var.max_count
+                  enable_autoscaling    = true
 
                   environment_variables = [
                     { name = "DB_HOST", value = module.database.cluster_endpoint },
@@ -645,16 +665,17 @@ public class TerraformService {
                 module "database" {
                   source = "../../terraform-modules/aurora-postgresql"
 
-                  project_name           = var.project_name
-                  environment            = var.environment
-                  vpc_id                 = module.vpc.vpc_id
-                  private_subnet_ids     = module.vpc.private_subnet_ids
-                  ecs_security_group_id  = %s
-                  engine_version         = var.db_engine_version
-                  database_name          = var.database_name
-                  min_capacity_acu       = var.db_min_capacity_acu
-                  max_capacity_acu       = var.db_max_capacity_acu
-                  instance_count         = var.db_instance_count
+                  project_name             = var.project_name
+                  environment              = var.environment
+                  vpc_id                   = module.vpc.vpc_id
+                  private_subnet_ids       = module.vpc.private_subnet_ids
+                  ecs_security_group_id    = %s
+                  engine_version           = var.db_engine_version
+                  database_name            = var.database_name
+                  min_capacity_acu         = var.db_min_capacity_acu
+                  max_capacity_acu         = var.db_max_capacity_acu
+                  instance_count           = var.db_instance_count
+                  backup_retention_period  = var.backup_retention_days
                 }
 
                 module "cache" {
@@ -721,9 +742,10 @@ public class TerraformService {
 
     // Only emitted when at least one of WAF/KMS was actually recommended -
     // an empty security.tf would be noise, not signal.
-    private String generateSecurityTf(Set<String> recommendedServices) {
+    private String generateSecurityTf(Set<String> recommendedServices, InfrastructureConfig config) {
         StringBuilder sb = new StringBuilder();
-        if (recommendedServices.contains("WAF")) {
+        boolean wafWanted = recommendedServices.contains("WAF") || Boolean.TRUE.equals(config.wafEnabled());
+        if (wafWanted) {
             sb.append("""
                     module "waf" {
                       source = "../../terraform-modules/waf"
@@ -861,7 +883,7 @@ public class TerraformService {
     }
 
     private String generateVariablesTf(String env, AppStack appStack, Set<String> recommendedServices,
-                                        Project.ComputePlatform platform) {
+                                        Project.ComputePlatform platform, InfrastructureConfig config) {
         Set<String> additional = new TreeSet<>(recommendedServices);
         additional.removeAll(SUPPORTING_CORE_SERVICES);
         String additionalServicesComment = additional.isEmpty()
@@ -869,9 +891,22 @@ public class TerraformService {
                 : "# Additional AWS services recommended for this app, provisioned by the\n"
                         + "# conditional module blocks (security.tf/integration.tf/ai.tf): " + String.join(", ", additional);
 
+        // Every default below is sourced from the project's InfrastructureConfig
+        // (see InfrastructureConfigService) - the same authoritative sizing Cost
+        // Estimation and the Architecture diagram use, so a value the customer
+        // configured on the Infrastructure page shows up here unchanged, not as
+        // a separately-hardcoded per-environment guess.
+        int taskCount = config.taskCount() != null ? config.taskCount() : 2;
+        int autoScalingMin = config.autoScalingMin() != null ? config.autoScalingMin() : taskCount;
+        int autoScalingMax = config.autoScalingMax() != null ? config.autoScalingMax() : Math.max(taskCount, 4);
+        String instanceType = config.instanceType() != null ? config.instanceType() : "t3.medium";
+        int nodeCount = config.nodeCount() != null ? config.nodeCount() : 2;
+        int lambdaTimeout = config.lambdaTimeoutSeconds() != null ? config.lambdaTimeoutSeconds() : 30;
+        int lambdaMemory = config.lambdaMemoryMb() != null ? config.lambdaMemoryMb() : 512;
+
         StringBuilder platformVars = new StringBuilder();
         switch (platform) {
-            case ECS_FARGATE -> platformVars.append("""
+            case ECS_FARGATE -> platformVars.append(String.format("""
 
                     variable "cpu" {
                       description = "ECS task CPU units"
@@ -888,10 +923,16 @@ public class TerraformService {
                     variable "desired_count" {
                       description = "Number of ECS tasks"
                       type        = number
-                      default     = 2
+                      default     = %d
                     }
-                    """);
-            case ECS_EC2 -> platformVars.append("""
+
+                    variable "max_count" {
+                      description = "Maximum ECS tasks the service can autoscale to"
+                      type        = number
+                      default     = %d
+                    }
+                    """, taskCount, autoScalingMax));
+            case ECS_EC2 -> platformVars.append(String.format("""
 
                     variable "cpu" {
                       description = "ECS task CPU units"
@@ -908,34 +949,34 @@ public class TerraformService {
                     variable "desired_count" {
                       description = "Number of ECS tasks"
                       type        = number
-                      default     = 2
+                      default     = %d
                     }
 
                     variable "ec2_instance_type" {
                       description = "EC2 instance type backing the ECS cluster"
                       type        = string
-                      default     = "t3.medium"
+                      default     = "%s"
                     }
 
                     variable "ec2_min_size" {
                       description = "Minimum EC2 capacity"
                       type        = number
-                      default     = 2
+                      default     = %d
                     }
 
                     variable "ec2_max_size" {
                       description = "Maximum EC2 capacity"
                       type        = number
-                      default     = 4
+                      default     = %d
                     }
 
                     variable "ec2_desired_capacity" {
                       description = "Desired EC2 capacity"
                       type        = number
-                      default     = 2
+                      default     = %d
                     }
-                    """);
-            case EKS -> platformVars.append("""
+                    """, taskCount, instanceType, autoScalingMin, autoScalingMax, taskCount));
+            case EKS -> platformVars.append(String.format("""
 
                     variable "eks_kubernetes_version" {
                       description = "Kubernetes version for the EKS control plane"
@@ -946,68 +987,74 @@ public class TerraformService {
                     variable "eks_node_instance_types" {
                       description = "EC2 instance types for the EKS managed node group"
                       type        = list(string)
-                      default     = ["t3.medium"]
+                      default     = ["%s"]
                     }
 
                     variable "eks_node_desired_size" {
                       description = "Desired worker node count"
                       type        = number
-                      default     = 2
+                      default     = %d
                     }
 
                     variable "eks_node_min_size" {
                       description = "Minimum worker node count"
                       type        = number
-                      default     = 2
+                      default     = %d
                     }
 
                     variable "eks_node_max_size" {
                       description = "Maximum worker node count"
                       type        = number
-                      default     = 4
+                      default     = %d
                     }
-                    """);
-            case LAMBDA -> platformVars.append("""
+                    """, instanceType, nodeCount, autoScalingMin, autoScalingMax));
+            case LAMBDA -> platformVars.append(String.format("""
 
                     variable "lambda_timeout_seconds" {
                       description = "Lambda function timeout"
                       type        = number
-                      default     = 30
+                      default     = %d
                     }
 
                     variable "lambda_memory_mb" {
                       description = "Lambda function memory (MB)"
                       type        = number
-                      default     = 512
+                      default     = %d
                     }
-                    """);
-            case EC2 -> platformVars.append("""
+                    """, lambdaTimeout, lambdaMemory));
+            case EC2 -> platformVars.append(String.format("""
 
                     variable "ec2_instance_type" {
                       description = "EC2 instance type"
                       type        = string
-                      default     = "t3.small"
+                      default     = "%s"
                     }
 
                     variable "ec2_min_size" {
                       description = "Minimum instance count"
                       type        = number
-                      default     = 2
+                      default     = %d
                     }
 
                     variable "ec2_max_size" {
                       description = "Maximum instance count"
                       type        = number
-                      default     = 4
+                      default     = %d
                     }
 
                     variable "ec2_desired_capacity" {
                       description = "Desired instance count"
                       type        = number
-                      default     = 2
+                      default     = %d
                     }
-                    """);
+                    """, instanceType, autoScalingMin, autoScalingMax, taskCount));
         }
+
+        double dbMinAcu = config.dbMinCapacityAcu() != null ? config.dbMinCapacityAcu() : 0.5;
+        double dbMaxAcu = config.dbMaxCapacityAcu() != null ? config.dbMaxCapacityAcu() : 2.0;
+        int dbInstanceCount = config.dbInstanceCount() != null ? config.dbInstanceCount() : 1;
+        int backupRetentionDays = config.backupRetentionDays() != null ? config.backupRetentionDays() : 7;
+        int natGatewayCount = config.natGatewayCount() != null ? config.natGatewayCount() : 1;
 
         return String.format("""
                 %s
@@ -1034,6 +1081,12 @@ public class TerraformService {
                   default     = "10.0.0.0/16"
                 }
 
+                variable "nat_gateway_count" {
+                  description = "Number of NAT gateways (0 = no outbound internet from private subnets, 1 = single shared NAT, 2+ = one per AZ for HA - see terraform-modules/vpc)"
+                  type        = number
+                  default     = %d
+                }
+
                 variable "container_port" {
                   description = "Container port"
                   type        = number
@@ -1056,19 +1109,25 @@ public class TerraformService {
                 variable "db_min_capacity_acu" {
                   description = "Aurora Serverless v2 minimum capacity (ACUs)"
                   type        = number
-                  default     = 0.5
+                  default     = %s
                 }
 
                 variable "db_max_capacity_acu" {
                   description = "Aurora Serverless v2 maximum capacity (ACUs)"
                   type        = number
-                  default     = 2
+                  default     = %s
                 }
 
                 variable "db_instance_count" {
-                  description = "Number of Aurora instances (1 = single instance, 2+ adds reader replicas)"
+                  description = "Number of Aurora instances (1 = single instance, 2+ adds reader replicas for HA)"
                   type        = number
-                  default     = 1
+                  default     = %d
+                }
+
+                variable "backup_retention_days" {
+                  description = "Aurora automated backup retention period (days)"
+                  type        = number
+                  default     = %d
                 }
 
                 variable "database_name" {
@@ -1110,10 +1169,12 @@ public class TerraformService {
                   type        = string
                   default     = ""
                 }
-                """, additionalServicesComment, awsRegion, appStack.healthCheckPath(), platformVars);
+                """, additionalServicesComment, awsRegion, natGatewayCount, appStack.healthCheckPath(), platformVars,
+                dbMinAcu, dbMaxAcu, dbInstanceCount, backupRetentionDays);
     }
 
-    private String generateOutputsTf(Set<String> recommendedServices, Project.ComputePlatform platform) {
+    private String generateOutputsTf(Set<String> recommendedServices, Project.ComputePlatform platform, InfrastructureConfig config) {
+        boolean cloudfrontEnabled = !Boolean.FALSE.equals(config.cloudfrontEnabled());
         StringBuilder outputs = new StringBuilder("""
                 output "vpc_id" {
                   description = "VPC ID"
@@ -1261,16 +1322,21 @@ public class TerraformService {
                   value       = module.storage.bucket_name
                 }
 
-                output "cdn_domain_name" {
-                  description = "CloudFront distribution domain name"
-                  value       = module.cdn.domain_name
-                }
-
                 output "monitoring_dashboard_url" {
                   description = "CloudWatch dashboard URL"
                   value       = module.monitoring.dashboard_url
                 }
                 """);
+
+        if (cloudfrontEnabled) {
+            outputs.append("""
+
+                    output "cdn_domain_name" {
+                      description = "CloudFront distribution domain name"
+                      value       = module.cdn.domain_name
+                    }
+                    """);
+        }
 
         if (recommendedServices.contains("SQS")) {
             outputs.append("""
@@ -1348,28 +1414,34 @@ public class TerraformService {
         return outputs.toString();
     }
 
-    private String generateTfvars(Project project, String env) {
+    private String generateTfvars(Project project, String env, InfrastructureConfig config) {
         String projectName = project.getName().toLowerCase().replaceAll("[^a-z0-9]", "-");
-        boolean isProd = "prod".equals(env);
+        double dbMinAcu = config.dbMinCapacityAcu() != null ? config.dbMinCapacityAcu() : 0.5;
+        double dbMaxAcu = config.dbMaxCapacityAcu() != null ? config.dbMaxCapacityAcu() : 2.0;
+        int dbInstanceCount = config.dbInstanceCount() != null ? config.dbInstanceCount() : 1;
+        int natGatewayCount = config.natGatewayCount() != null ? config.natGatewayCount() : 1;
 
         return String.format("""
                 # Example variable values - copy to terraform.tfvars and adjust for your
                 # environment before running terraform init/plan/apply. Contains no
                 # secrets: database/cache credentials are generated and stored in AWS
-                # Secrets Manager by the aurora-postgresql module, never here.
-                project_name    = "%s"
-                environment     = "%s"
-                aws_region      = "%s"
-                vpc_cidr        = "10.0.0.0/16"
-                container_port  = 8080
-                database_name   = "appdb"
+                # Secrets Manager by the aurora-postgresql module, never here. Sizing
+                # values below match this project's Infrastructure Configuration at
+                # generation time - see the Infrastructure page in APMA to change them.
+                project_name       = "%s"
+                environment        = "%s"
+                aws_region         = "%s"
+                vpc_cidr           = "10.0.0.0/16"
+                nat_gateway_count  = %d
+                container_port     = 8080
+                database_name      = "appdb"
 
                 db_min_capacity_acu = %s
                 db_max_capacity_acu = %s
                 db_instance_count   = %d
 
-                redis_node_type = "%s"
-                redis_num_nodes = %d
+                redis_node_type = "cache.t3.micro"
+                redis_num_nodes = 1
 
                 s3_enable_versioning = true
 
@@ -1377,11 +1449,8 @@ public class TerraformService {
                 """,
                 projectName, env,
                 awsRegion,
-                isProd ? "1" : "0.5",
-                isProd ? "8" : "2",
-                isProd ? 2 : 1,
-                isProd ? "cache.t3.small" : "cache.t3.micro",
-                isProd ? 2 : 1
+                natGatewayCount,
+                dbMinAcu, dbMaxAcu, dbInstanceCount
         );
     }
 
@@ -1396,7 +1465,7 @@ public class TerraformService {
     // check, which fails the whole package on any such row.
 
     private List<TerraformGenerationResult.TraceabilityRow> buildTraceabilityMatrix(
-            Project.ComputePlatform platform, Map<String, String> files) {
+            Project.ComputePlatform platform, Map<String, String> files, InfrastructureConfig config) {
         List<TerraformGenerationResult.TraceabilityRow> rows = new ArrayList<>();
 
         // Supporting core - same for every platform.
@@ -1404,7 +1473,13 @@ public class TerraformService {
         rows.add(traceabilityRow("Aurora PostgreSQL", "aurora-postgresql", files));
         rows.add(traceabilityRow("ElastiCache Redis", "redis", files));
         rows.add(traceabilityRow("S3 Storage", "s3", files));
-        rows.add(traceabilityRow("CloudFront CDN", "cloudfront", files));
+        // Only traced when the user's Infrastructure Configuration actually
+        // wants CloudFront - otherwise generateNetworkingTf() correctly never
+        // emits module "cdn", and this row would spuriously read
+        // REVIEW_REQUIRED for a component the architecture never claimed to need.
+        if (!Boolean.FALSE.equals(config.cloudfrontEnabled())) {
+            rows.add(traceabilityRow("CloudFront CDN", "cloudfront", files));
+        }
         rows.add(traceabilityRow("CloudWatch Monitoring", "monitoring", files));
 
         // Compute layer - platform-specific, sourced directly from
@@ -1741,8 +1816,7 @@ public class TerraformService {
                 + "Review and adjust `terraform.tfvars` sizing before applying.\n\n");
 
         try {
-            CostEstimationResult cost = costEstimationService.estimateCosts(
-                    project.getId(), CostEstimationRequest.defaultFor(awsRegion, environment));
+            CostEstimationResult cost = costEstimationService.estimateCosts(project.getId());
             sb.append("## Cost Considerations\n\n");
             sb.append("Estimated AWS cost for this configuration: **$")
                     .append(cost.monthlyCost()).append("/month** (**$").append(cost.annualCost())

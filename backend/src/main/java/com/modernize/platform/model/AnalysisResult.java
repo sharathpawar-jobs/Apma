@@ -53,6 +53,14 @@ public class AnalysisResult {
     @Column(name = "complexity_score")
     private Double complexityScore;
 
+    // Evidence-based 0-100 composite (cyclomatic/cognitive complexity,
+    // duplication, coupling, LOC/file density, tech-debt markers) - distinct
+    // from complexityScore above (the original 1-10 heuristic, unchanged).
+    // See RepositoryComplexityAnalyzer. The full breakdown/findings/hotspots
+    // ride inside architecturePattern.repositoryInventory.complexityAnalysis.
+    @Column(name = "repository_complexity_score")
+    private Double repositoryComplexityScore;
+
     @Column(name = "database_type")
     private String databaseType;
 

@@ -2,6 +2,12 @@ data "aws_availability_zones" "available" {
   state = "available"
 }
 
+locals {
+  # A caller asking for more NAT gateways than there are AZs gets one per AZ,
+  # not an error - there's nowhere else to put the extras.
+  nat_gateway_count = min(var.nat_gateway_count, var.az_count)
+}
+
 resource "aws_vpc" "main" {
   cidr_block           = var.vpc_cidr
   enable_dns_hostnames = true
@@ -46,21 +52,25 @@ resource "aws_subnet" "private" {
 }
 
 resource "aws_eip" "nat" {
-  count  = var.enable_nat_gateway ? 1 : 0
+  count  = local.nat_gateway_count
   domain = "vpc"
 
   tags = {
-    Name = "${var.project_name}-${var.environment}-nat-eip"
+    Name = "${var.project_name}-${var.environment}-nat-eip-${count.index + 1}"
   }
 }
 
+# One NAT gateway per AZ (up to nat_gateway_count), each pinned to the public
+# subnet in its own AZ - not all sharing subnet[0] - so that requesting 2+
+# NAT gateways actually buys real per-AZ high availability instead of two
+# NAT gateways that happen to sit in the same AZ.
 resource "aws_nat_gateway" "main" {
-  count         = var.enable_nat_gateway ? 1 : 0
-  allocation_id = aws_eip.nat[0].id
-  subnet_id     = aws_subnet.public[0].id
+  count         = local.nat_gateway_count
+  allocation_id = aws_eip.nat[count.index].id
+  subnet_id     = aws_subnet.public[count.index].id
 
   tags = {
-    Name = "${var.project_name}-${var.environment}-nat"
+    Name = "${var.project_name}-${var.environment}-nat-${count.index + 1}"
   }
 }
 
@@ -77,19 +87,29 @@ resource "aws_route_table" "public" {
   }
 }
 
+// One route table per AZ (not one shared table) so that when
+// nat_gateway_count >= 2, each AZ's private subnet routes through the NAT
+// gateway in its own AZ rather than every AZ funneling through nat[0] -
+// that's what makes the "one per AZ" NAT gateway count above actually behave
+// as real per-AZ HA instead of just extra idle NAT gateways.
 resource "aws_route_table" "private" {
+  count  = var.az_count
   vpc_id = aws_vpc.main.id
 
   dynamic "route" {
-    for_each = var.enable_nat_gateway ? [1] : []
+    # First N AZs (N = nat_gateway_count) get a dedicated NAT gateway in
+    # their own AZ; any remaining AZs share the last one created. No route
+    # at all when nat_gateway_count is 0 (matches the old enable_nat_gateway
+    # = false behavior - private subnets have no outbound internet path).
+    for_each = local.nat_gateway_count > 0 ? [1] : []
     content {
       cidr_block     = "0.0.0.0/0"
-      nat_gateway_id = aws_nat_gateway.main[0].id
+      nat_gateway_id = aws_nat_gateway.main[min(count.index, local.nat_gateway_count - 1)].id
     }
   }
 
   tags = {
-    Name = "${var.project_name}-${var.environment}-private-rt"
+    Name = "${var.project_name}-${var.environment}-private-rt-${count.index + 1}"
   }
 }
 
@@ -102,5 +122,5 @@ resource "aws_route_table_association" "public" {
 resource "aws_route_table_association" "private" {
   count          = var.az_count
   subnet_id      = aws_subnet.private[count.index].id
-  route_table_id = aws_route_table.private.id
+  route_table_id = aws_route_table.private[count.index].id
 }

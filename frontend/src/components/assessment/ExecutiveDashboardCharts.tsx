@@ -64,12 +64,13 @@ function KpiCard({ icon: Icon, label, value, onClick, accent }: {
 export default function ExecutiveDashboardCharts({ projectId, scores, detailedFindings, deepFindings, analysis, targetPlatform }: Props) {
   const platform = platformMeta(targetPlatform);
 
-  // Default-parameters summary only - full region/infrastructure
-  // interactivity lives on the dedicated Cost Estimation page this KPI
-  // card links to.
+  // Same query key CostEstimation.tsx uses (no overrides - both read the
+  // project's persisted InfrastructureConfig) so a save on the Infrastructure
+  // page invalidates this card too, and the two never show different numbers
+  // for the same project.
   const { data: costData } = useQuery({
-    queryKey: ['cost-estimation-summary', projectId],
-    queryFn: () => reportApi.getCostEstimation(projectId, { environment: 'dev' }),
+    queryKey: ['cost-estimation', projectId],
+    queryFn: () => reportApi.getCostEstimation(projectId),
     enabled: !!projectId,
     retry: false,
   });

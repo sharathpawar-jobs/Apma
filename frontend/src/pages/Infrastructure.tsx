@@ -1,17 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { infrastructureApi, projectApi } from '../services/api';
+import { infrastructureApi, infrastructureConfigApi, projectApi } from '../services/api';
 import {
   Server, Download, Loader2, AlertTriangle, CheckCircle2, Circle,
-  ShieldCheck, Network, ListChecks, Info, PackageCheck,
+  ShieldCheck, Network, ListChecks, Info, PackageCheck, SlidersHorizontal, Check,
 } from 'lucide-react';
 import JSZip from 'jszip';
-import type { Project, TerraformGenerationResult } from '../types';
+import type { InfrastructureConfig, Project, TerraformGenerationResult } from '../types';
 import { PLATFORM_OPTIONS, platformMeta, type ComputePlatform } from '../constants/targetPlatform';
+import { AWS_REGIONS, DEFAULT_AWS_REGION } from '../constants/awsRegions';
 import TerraformSecurityFindingsPanel from '../components/assessment/TerraformSecurityFindingsPanel';
 import { titleCase } from '../utils/format';
+
+const CONFIG_SAVE_DEBOUNCE_MS = 600;
 
 const TERRAFORM_ONLY_PATTERN = /\.(tf|tfvars\.example)$/;
 
@@ -43,8 +46,67 @@ export default function Infrastructure() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['project', id] });
+      // Switching platform changes InfrastructureConfig.defaultsFor(...) on
+      // the backend (e.g. Lambda has no taskCount) - refetch so the config
+      // editor below picks up the new platform's shape instead of showing
+      // stale fields from the previous one.
+      queryClient.invalidateQueries({ queryKey: ['infrastructure-config', id] });
     },
   });
+
+  // ---- Infrastructure Configuration - the persisted, authoritative record
+  // Target Architecture, Cost Estimation, Terraform Generation, the
+  // Executive Dashboard, and the Report all read from (see
+  // InfrastructureConfigService on the backend). Edited here, debounce-saved,
+  // and every dependent screen picks up the change automatically - no
+  // separate "recalculate" step, no page refresh.
+  const { data: configData } = useQuery({
+    queryKey: ['infrastructure-config', id],
+    queryFn: () => infrastructureConfigApi.get(id!),
+    enabled: !!id && id !== 'latest',
+  });
+
+  const [form, setForm] = useState<InfrastructureConfig | null>(null);
+  const [savedAt, setSavedAt] = useState<number | null>(null);
+  const dirtyRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    // Seed local form state from the fetched config exactly once per fetch -
+    // never overwrite in-progress edits with a stale refetch triggered by
+    // this same save.
+    if (configData?.data && !dirtyRef.current) {
+      setForm(configData.data);
+    }
+  }, [configData]);
+
+  const updateConfigMutation = useMutation({
+    mutationFn: (config: InfrastructureConfig) => infrastructureConfigApi.update(id!, config),
+    onSuccess: (response) => {
+      dirtyRef.current = false;
+      setForm(response.data);
+      setSavedAt(Date.now());
+      queryClient.invalidateQueries({ queryKey: ['infrastructure-config', id] });
+      // The whole point of persisting this config: Cost Estimation, the
+      // Dashboard, and the Report all read it without any params of their
+      // own, so invalidating this one key is what makes them live-update.
+      queryClient.invalidateQueries({ queryKey: ['cost-estimation'] });
+    },
+  });
+
+  const updateForm = (patch: Partial<InfrastructureConfig>) => {
+    dirtyRef.current = true;
+    setForm((prev) => {
+      const next = { ...(prev ?? { region: DEFAULT_AWS_REGION }), ...patch };
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => updateConfigMutation.mutate(next), CONFIG_SAVE_DEBOUNCE_MS);
+      return next;
+    });
+  };
+
+  useEffect(() => () => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+  }, []);
 
   const generateMutation = useMutation({
     mutationFn: () => infrastructureApi.generate(id!, environment),
@@ -161,6 +223,219 @@ export default function Infrastructure() {
               generation is a planned follow-up.
             </span>
           </div>
+        )}
+      </div>
+
+      {/* Infrastructure Configuration - the single source of truth Target
+          Architecture, Cost Estimation, Terraform, the Dashboard, and the
+          Report all read from. Every change here debounce-saves and
+          propagates automatically to all of those - no separate save button,
+          no page refresh needed anywhere else. */}
+      <div className="card p-6 mb-6">
+        <div className="flex items-center justify-between mb-1">
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <SlidersHorizontal size={18} className="text-aws-blue" /> Infrastructure Configuration
+          </h2>
+          <span className="text-xs text-gray-400 flex items-center gap-1">
+            {updateConfigMutation.isPending ? (
+              <><Loader2 size={12} className="animate-spin" /> Saving...</>
+            ) : savedAt ? (
+              <><Check size={12} className="text-green-600" /> Saved</>
+            ) : null}
+          </span>
+        </div>
+        <p className="text-sm text-gray-600 mb-4">
+          The authoritative target-infrastructure record for this project — changes here automatically update
+          Target Architecture, Cost Estimation, and the next generated Terraform package.
+        </p>
+
+        {form && (
+          <>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">AWS Region</label>
+                <select
+                  value={form.region ?? DEFAULT_AWS_REGION}
+                  onChange={(e) => updateForm({ region: e.target.value })}
+                  className="input-field"
+                >
+                  {AWS_REGIONS.map((r) => (
+                    <option key={r.code} value={r.code}>{r.displayName} — {r.code}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Compute - only the fields relevant to the selected platform */}
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Compute — {platform.label}</p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+              {(project?.targetPlatform === 'ECS_FARGATE' || project?.targetPlatform === 'ECS_EC2' || project?.targetPlatform === 'EC2') && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    {project?.targetPlatform === 'ECS_FARGATE' ? 'ECS Tasks' : 'Instance Count'}
+                  </label>
+                  <input type="number" min={1} value={form.taskCount ?? ''}
+                    onChange={(e) => updateForm({ taskCount: e.target.value === '' ? undefined : Number(e.target.value) })}
+                    className="input-field" />
+                </div>
+              )}
+              {project?.targetPlatform === 'EKS' && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Worker Node Count</label>
+                  <input type="number" min={1} value={form.nodeCount ?? ''}
+                    onChange={(e) => updateForm({ nodeCount: e.target.value === '' ? undefined : Number(e.target.value) })}
+                    className="input-field" />
+                </div>
+              )}
+              {(project?.targetPlatform === 'ECS_EC2' || project?.targetPlatform === 'EKS' || project?.targetPlatform === 'EC2') && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Instance Type</label>
+                  <select value={form.instanceType ?? ''} onChange={(e) => updateForm({ instanceType: e.target.value || undefined })} className="input-field">
+                    <option value="">Default</option>
+                    <option value="t3.small">t3.small</option>
+                    <option value="t3.medium">t3.medium</option>
+                    <option value="t3.large">t3.large</option>
+                    <option value="m5.large">m5.large</option>
+                    <option value="m5.xlarge">m5.xlarge</option>
+                  </select>
+                </div>
+              )}
+              {project?.targetPlatform !== 'LAMBDA' && (
+                <>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Auto Scaling Min</label>
+                    <input type="number" min={0} value={form.autoScalingMin ?? ''}
+                      onChange={(e) => updateForm({ autoScalingMin: e.target.value === '' ? undefined : Number(e.target.value) })}
+                      className="input-field" />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Auto Scaling Max</label>
+                    <input type="number" min={0} value={form.autoScalingMax ?? ''}
+                      onChange={(e) => updateForm({ autoScalingMax: e.target.value === '' ? undefined : Number(e.target.value) })}
+                      className="input-field" />
+                  </div>
+                </>
+              )}
+              {project?.targetPlatform === 'LAMBDA' && (
+                <>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Monthly Invocations</label>
+                    <input type="number" min={0} value={form.monthlyInvocations ?? ''}
+                      onChange={(e) => updateForm({ monthlyInvocations: e.target.value === '' ? undefined : Number(e.target.value) })}
+                      className="input-field" />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Function Memory (MB)</label>
+                    <input type="number" min={128} step={64} value={form.lambdaMemoryMb ?? ''}
+                      onChange={(e) => updateForm({ lambdaMemoryMb: e.target.value === '' ? undefined : Number(e.target.value) })}
+                      className="input-field" />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Timeout (seconds)</label>
+                    <input type="number" min={1} max={900} value={form.lambdaTimeoutSeconds ?? ''}
+                      onChange={(e) => updateForm({ lambdaTimeoutSeconds: e.target.value === '' ? undefined : Number(e.target.value) })}
+                      className="input-field" />
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Database - Aurora PostgreSQL Serverless v2, ACU-based (the only
+                database module APMA generates - see backend InfrastructureConfig) */}
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Database — Aurora PostgreSQL (Serverless v2)</p>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Min Capacity (ACU)</label>
+                <input type="number" min={0.5} step={0.5} value={form.dbMinCapacityAcu ?? ''}
+                  onChange={(e) => updateForm({ dbMinCapacityAcu: e.target.value === '' ? undefined : Number(e.target.value) })}
+                  className="input-field" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Max Capacity (ACU)</label>
+                <input type="number" min={0.5} step={0.5} value={form.dbMaxCapacityAcu ?? ''}
+                  onChange={(e) => updateForm({ dbMaxCapacityAcu: e.target.value === '' ? undefined : Number(e.target.value) })}
+                  className="input-field" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Backup Retention (days)</label>
+                <input type="number" min={1} max={35} value={form.backupRetentionDays ?? ''}
+                  onChange={(e) => updateForm({ backupRetentionDays: e.target.value === '' ? undefined : Number(e.target.value) })}
+                  className="input-field" />
+              </div>
+              <div className="flex items-end pb-2">
+                <label className="flex items-center gap-2 text-sm text-gray-700">
+                  <input
+                    type="checkbox"
+                    checked={(form.dbInstanceCount ?? 1) >= 2}
+                    onChange={(e) => updateForm({ dbInstanceCount: e.target.checked ? 2 : 1 })}
+                    className="rounded"
+                  />
+                  Enable HA (2+ instances)
+                </label>
+              </div>
+            </div>
+
+            {/* Storage - cost-estimation input only; no Terraform module
+                exposes a storage-class/volume-size variable today. */}
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">
+              Storage <span className="normal-case text-gray-400">(affects Cost Estimation only, not generated Terraform)</span>
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">S3 Storage Class</label>
+                <select value={form.s3StorageClass ?? 'STANDARD'} onChange={(e) => updateForm({ s3StorageClass: e.target.value })} className="input-field">
+                  <option value="STANDARD">Standard</option>
+                  <option value="STANDARD_IA">Standard-IA</option>
+                  <option value="INTELLIGENT_TIERING">Intelligent-Tiering</option>
+                  <option value="GLACIER">Glacier</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">S3 Storage (GB)</label>
+                <input type="number" min={0} value={form.s3StorageGb ?? ''}
+                  onChange={(e) => updateForm({ s3StorageGb: e.target.value === '' ? undefined : Number(e.target.value) })}
+                  className="input-field" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">EBS Volume (GB)</label>
+                <input type="number" min={0} value={form.ebsVolumeGb ?? ''}
+                  onChange={(e) => updateForm({ ebsVolumeGb: e.target.value === '' ? undefined : Number(e.target.value) })}
+                  className="input-field" />
+              </div>
+            </div>
+
+            {/* Networking toggles */}
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Networking</p>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">NAT Gateway Count</label>
+                <input type="number" min={0} value={form.natGatewayCount ?? ''}
+                  onChange={(e) => updateForm({ natGatewayCount: e.target.value === '' ? undefined : Number(e.target.value) })}
+                  className="input-field" />
+              </div>
+              <div className="flex items-end pb-2">
+                <label className="flex items-center gap-2 text-sm text-gray-700">
+                  <input type="checkbox" checked={form.cloudfrontEnabled !== false}
+                    onChange={(e) => updateForm({ cloudfrontEnabled: e.target.checked })} className="rounded" />
+                  CloudFront
+                </label>
+              </div>
+              <div className="flex items-end pb-2">
+                <label className="flex items-center gap-2 text-sm text-gray-700">
+                  <input type="checkbox" checked={form.wafEnabled === true}
+                    onChange={(e) => updateForm({ wafEnabled: e.target.checked })} className="rounded" />
+                  WAF
+                </label>
+              </div>
+              <div className="flex items-end pb-2">
+                <label className="flex items-center gap-2 text-sm text-gray-700">
+                  <input type="checkbox" checked={form.route53Enabled === true}
+                    onChange={(e) => updateForm({ route53Enabled: e.target.checked })} className="rounded" />
+                  Route 53
+                </label>
+              </div>
+            </div>
+          </>
         )}
       </div>
 

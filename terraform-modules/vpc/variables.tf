@@ -20,8 +20,13 @@ variable "az_count" {
   default     = 2
 }
 
-variable "enable_nat_gateway" {
-  description = "Enable NAT gateway for private subnets"
-  type        = bool
-  default     = true
+variable "nat_gateway_count" {
+  description = "Number of NAT gateways: 0 disables outbound internet from private subnets, 1 puts a single shared NAT gateway in the first AZ, 2+ gives up to one dedicated NAT gateway per AZ (true HA - no cross-AZ NAT traffic). Values above az_count are treated as az_count."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.nat_gateway_count >= 0
+    error_message = "nat_gateway_count must be 0 or greater."
+  }
 }

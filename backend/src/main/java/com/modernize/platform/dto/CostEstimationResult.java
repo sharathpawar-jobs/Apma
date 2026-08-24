@@ -10,7 +10,6 @@ import java.util.List;
 public record CostEstimationResult(
         String region,
         String regionDisplayName,
-        String environment,
         String platformLabel,
         List<CostLineItem> serviceBreakdown,
         double monthlyCost,

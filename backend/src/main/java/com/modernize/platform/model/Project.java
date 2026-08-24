@@ -3,11 +3,14 @@ package com.modernize.platform.model;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.UpdateTimestamp;
+import org.hibernate.type.SqlTypes;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Entity
@@ -90,6 +93,16 @@ public class Project {
 
     @Column(name = "terraform_validated")
     private Boolean terraformValidated;
+
+    // The authoritative target-infrastructure record for this project - the
+    // single source of truth Architecture/Cost/Terraform/Dashboard/Report all
+    // read from (see InfrastructureConfigService). Null until the user first
+    // saves a change; InfrastructureConfigService.getConfig() merges it over
+    // InfrastructureConfig.defaultsFor(targetPlatform, ...) so absent/new
+    // fields never surface as null to callers.
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "infrastructure_config", columnDefinition = "jsonb")
+    private Map<String, Object> infrastructureConfig;
 
     @Column(name = "owner_id")
     private String ownerId;

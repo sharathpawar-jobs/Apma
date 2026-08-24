@@ -1,32 +1,19 @@
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { reportApi, projectApi, type CostEstimationParams } from '../services/api';
-import { DollarSign, Calendar, Loader2, Lightbulb, AlertTriangle, Info } from 'lucide-react';
-import { useState } from 'react';
-import type { CostEstimation as CostEstimationData, Project } from '../types';
-import { AWS_REGIONS, DEFAULT_AWS_REGION } from '../constants/awsRegions';
+import { reportApi, infrastructureConfigApi, projectApi } from '../services/api';
+import { DollarSign, Calendar, Loader2, Lightbulb, AlertTriangle, Info, Settings } from 'lucide-react';
+import type { CostEstimation as CostEstimationData, InfrastructureConfig, Project } from '../types';
+import { AWS_REGIONS } from '../constants/awsRegions';
 import { platformMeta, type ComputePlatform } from '../constants/targetPlatform';
 
-// Dynamic, architecture-driven AWS cost estimation (P1-adjacent fix -
-// replaces a page that centered on a fabricated "current/on-premise" cost
-// baseline with no real user input behind it). Every control below feeds
-// into the query key, so any change auto-refetches from the backend - no
-// manual refresh, no separate "recalculate" button. See
-// CostEstimationService (backend) for the calculation this page renders.
+// AWS cost, computed entirely from the project's persisted Infrastructure
+// Configuration (see InfrastructureConfigService on the backend) - this page
+// no longer collects any sizing input itself. It's a read-only view of what
+// the Infrastructure page's editor has saved, and picks up any change there
+// automatically (see the queryKey below) the next time this page is viewed -
+// no manual refresh, no separate "recalculate" step.
 export default function CostEstimation() {
   const { id } = useParams<{ id: string }>();
-
-  const [region, setRegion] = useState(DEFAULT_AWS_REGION);
-  const [environment, setEnvironment] = useState('dev');
-  const [taskCount, setTaskCount] = useState<number | undefined>(undefined);
-  const [instanceType, setInstanceType] = useState<string | undefined>(undefined);
-  const [nodeCount, setNodeCount] = useState<number | undefined>(undefined);
-  const [dbInstanceClass, setDbInstanceClass] = useState<string | undefined>(undefined);
-  const [multiAz, setMultiAz] = useState<boolean | undefined>(undefined);
-  const [storageGb, setStorageGb] = useState<number | undefined>(undefined);
-  const [natGatewayCount, setNatGatewayCount] = useState<number | undefined>(undefined);
-  const [monthlyInvocations, setMonthlyInvocations] = useState<number | undefined>(undefined);
-  const [lambdaMemoryMb, setLambdaMemoryMb] = useState<number | undefined>(undefined);
 
   const { data: projectData } = useQuery({
     queryKey: ['project', id],
@@ -37,14 +24,16 @@ export default function CostEstimation() {
   const targetPlatform = project?.targetPlatform as ComputePlatform | undefined;
   const platform = platformMeta(targetPlatform);
 
-  const params: CostEstimationParams = {
-    region, environment, taskCount, instanceType, nodeCount, dbInstanceClass,
-    multiAz, storageGb, natGatewayCount, monthlyInvocations, lambdaMemoryMb,
-  };
+  const { data: configData } = useQuery({
+    queryKey: ['infrastructure-config', id],
+    queryFn: () => infrastructureConfigApi.get(id!),
+    enabled: !!id && id !== 'latest',
+  });
+  const config: InfrastructureConfig | null = configData?.data || null;
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['cost-estimation', id, params],
-    queryFn: () => reportApi.getCostEstimation(id!, params),
+    queryKey: ['cost-estimation', id],
+    queryFn: () => reportApi.getCostEstimation(id!),
     enabled: !!id && id !== 'latest' && !!targetPlatform,
     retry: false,
   });
@@ -70,129 +59,45 @@ export default function CostEstimation() {
     );
   }
 
-  const numberInput = (value: number | undefined, setter: (v: number | undefined) => void, placeholder: string) => (
-    <input
-      type="number"
-      min={1}
-      value={value ?? ''}
-      onChange={(e) => setter(e.target.value === '' ? undefined : Number(e.target.value))}
-      placeholder={placeholder}
-      className="input-field"
-    />
-  );
+  const regionLabel = AWS_REGIONS.find((r) => r.code === config?.region)?.displayName ?? cost.regionDisplayName;
+  const configSummary = [
+    `Region: ${regionLabel}`,
+    targetPlatform === 'LAMBDA'
+      ? config?.monthlyInvocations != null ? `${config.monthlyInvocations.toLocaleString()} invocations/mo` : null
+      : targetPlatform === 'EKS'
+        ? config?.nodeCount != null ? `${config.nodeCount} node(s)` : null
+        : config?.taskCount != null ? `${config.taskCount} task(s)/instance(s)` : null,
+    config?.dbMinCapacityAcu != null && config?.dbMaxCapacityAcu != null
+      ? `Aurora ${config.dbMinCapacityAcu}-${config.dbMaxCapacityAcu} ACU` : null,
+    config?.natGatewayCount != null ? `NAT×${config.natGatewayCount}` : null,
+    config ? `CloudFront ${config.cloudfrontEnabled !== false ? 'on' : 'off'}` : null,
+  ].filter(Boolean);
 
   return (
     <div>
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-gray-900">Cost Estimation</h1>
-        <p className="text-sm text-gray-600 mt-1">
-          Estimated AWS cost for this project's target architecture ({platform.label})
-        </p>
+      <div className="mb-6 flex items-start justify-between flex-wrap gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">Cost Estimation</h1>
+          <p className="text-sm text-gray-600 mt-1">
+            Estimated AWS cost for this project's target architecture ({platform.label})
+          </p>
+        </div>
+        {id && (
+          <Link to={`/projects/${id}/infrastructure`} className="btn-secondary text-sm flex items-center gap-1.5">
+            <Settings size={14} /> Edit Infrastructure Configuration
+          </Link>
+        )}
       </div>
 
-      {/* Configuration - every change here auto-recalculates below */}
-      <div className="card p-6 mb-6">
-        <h2 className="text-lg font-semibold mb-4">Configuration</h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">AWS Region</label>
-            <select value={region} onChange={(e) => setRegion(e.target.value)} className="input-field">
-              {AWS_REGIONS.map((r) => (
-                <option key={r.code} value={r.code}>{r.displayName} — {r.code}</option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Environment</label>
-            <select value={environment} onChange={(e) => setEnvironment(e.target.value)} className="input-field">
-              <option value="dev">Development</option>
-              <option value="staging">Staging</option>
-              <option value="prod">Production</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Compute - only the fields relevant to the selected platform */}
-        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Compute — {platform.label}</p>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-          {(targetPlatform === 'ECS_FARGATE' || targetPlatform === 'ECS_EC2' || targetPlatform === 'EC2') && (
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                {targetPlatform === 'ECS_FARGATE' ? 'ECS Tasks' : 'Instance Count'}
-              </label>
-              {numberInput(taskCount, setTaskCount, 'Default for environment')}
-            </div>
-          )}
-          {targetPlatform === 'EKS' && (
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Worker Node Count</label>
-              {numberInput(nodeCount, setNodeCount, 'Default for environment')}
-            </div>
-          )}
-          {(targetPlatform === 'ECS_EC2' || targetPlatform === 'EKS' || targetPlatform === 'EC2') && (
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Instance Type</label>
-              <select value={instanceType ?? ''} onChange={(e) => setInstanceType(e.target.value || undefined)} className="input-field">
-                <option value="">Default for environment</option>
-                <option value="t3.small">t3.small</option>
-                <option value="t3.medium">t3.medium</option>
-                <option value="t3.large">t3.large</option>
-                <option value="m5.large">m5.large</option>
-                <option value="m5.xlarge">m5.xlarge</option>
-              </select>
-            </div>
-          )}
-          {targetPlatform === 'LAMBDA' && (
-            <>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Monthly Invocations</label>
-                {numberInput(monthlyInvocations, setMonthlyInvocations, 'Default: 1,000,000')}
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Function Memory (MB)</label>
-                {numberInput(lambdaMemoryMb, setLambdaMemoryMb, 'Default: 512')}
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Database - every platform gets Aurora/RDS + Redis */}
-        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Database</p>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">DB Instance Class</label>
-            <select value={dbInstanceClass ?? ''} onChange={(e) => setDbInstanceClass(e.target.value || undefined)} className="input-field">
-              <option value="">Default for environment</option>
-              <option value="db.t3.small">db.t3.small</option>
-              <option value="db.t3.medium">db.t3.medium</option>
-              <option value="db.r6g.large">db.r6g.large</option>
-              <option value="db.r6g.xlarge">db.r6g.xlarge</option>
-            </select>
-          </div>
-          <div className="flex items-end pb-2">
-            <label className="flex items-center gap-2 text-sm text-gray-700">
-              <input
-                type="checkbox"
-                checked={multiAz ?? false}
-                onChange={(e) => setMultiAz(e.target.checked)}
-                className="rounded"
-              />
-              Multi-AZ
-            </label>
-          </div>
-        </div>
-
-        {/* Storage & Network */}
-        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Storage &amp; Network</p>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">S3 Storage (GB)</label>
-            {numberInput(storageGb, setStorageGb, 'Default for environment')}
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">NAT Gateway Count</label>
-            {numberInput(natGatewayCount, setNatGatewayCount, 'Default for environment')}
-          </div>
+      {/* Read-only summary of the active Infrastructure Configuration - all
+          editing happens on the Infrastructure page; changing anything there
+          updates the numbers below automatically, no refresh needed here. */}
+      <div className="card p-4 mb-6 bg-gray-50">
+        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Active Configuration</p>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-gray-700">
+          {configSummary.map((item, idx) => (
+            <span key={idx}>{item}</span>
+          ))}
         </div>
       </div>
 

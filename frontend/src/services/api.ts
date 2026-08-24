@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { useAuthStore } from '../store/authStore';
+import type { InfrastructureConfig } from '../types';
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || '/api/v1',
@@ -68,19 +69,33 @@ export const infrastructureApi = {
     api.get(`/projects/${projectId}/infrastructure/preview?environment=${environment}`),
 };
 
-// Report APIs
+// The project's persisted Infrastructure Configuration - the single source
+// of truth Target Architecture, Cost Estimation, Terraform, the Dashboard,
+// and the Report all read from. GET always succeeds (returns platform
+// defaults if nothing has been saved yet); PUT persists a full or partial
+// update (the backend fills any omitted field from what's already on record).
+export const infrastructureConfigApi = {
+  get: (projectId: string) => api.get<InfrastructureConfig>(`/projects/${projectId}/infrastructure/config`),
+  update: (projectId: string, config: InfrastructureConfig) =>
+    api.put<InfrastructureConfig>(`/projects/${projectId}/infrastructure/config`, config),
+};
+
+// Report APIs - the ephemeral overrides below are for a genuine one-off
+// "what if" query only; they're never persisted, and the new CostEstimation
+// page no longer sends any of them - it just reads the persisted
+// InfrastructureConfig's cost, sourced by the backend automatically.
 export interface CostEstimationParams {
   region?: string;
-  environment?: string;
   taskCount?: number;
   instanceType?: string;
   nodeCount?: number;
-  dbInstanceClass?: string;
-  multiAz?: boolean;
-  storageGb?: number;
-  natGatewayCount?: number;
   monthlyInvocations?: number;
   lambdaMemoryMb?: number;
+  dbMinCapacityAcu?: number;
+  dbMaxCapacityAcu?: number;
+  dbInstanceCount?: number;
+  storageGb?: number;
+  natGatewayCount?: number;
 }
 
 export const reportApi = {

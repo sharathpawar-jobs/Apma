@@ -34,7 +34,8 @@ class GitAnalyzerServiceTest {
                 projectRepository,
                 mock(AnalysisResultRepository.class),
                 new ObjectMapper(),
-                mock(CredentialEncryptionService.class));
+                mock(CredentialEncryptionService.class),
+                new RepositoryComplexityAnalyzer());
         ReflectionTestUtils.setField(service, "workspacePath", workspaceDir.toString());
         ReflectionTestUtils.setField(service, "githubToken", "");
         return service;

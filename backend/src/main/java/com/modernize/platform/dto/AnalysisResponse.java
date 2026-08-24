@@ -25,6 +25,7 @@ public class AnalysisResponse {
     private Map<String, String> dependencies;
     private Map<String, Object> frameworksDetected;
     private Double complexityScore;
+    private Double repositoryComplexityScore;
     private String databaseType;
     private Boolean hasTests;
     private Double testCoveragePercent;
@@ -43,6 +44,7 @@ public class AnalysisResponse {
                 .dependencies(result.getDependencies())
                 .frameworksDetected(result.getFrameworksDetected())
                 .complexityScore(result.getComplexityScore())
+                .repositoryComplexityScore(result.getRepositoryComplexityScore())
                 .databaseType(result.getDatabaseType())
                 .hasTests(result.getHasTests())
                 .testCoveragePercent(result.getTestCoveragePercent())

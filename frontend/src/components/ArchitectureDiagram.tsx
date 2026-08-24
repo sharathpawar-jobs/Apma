@@ -2,6 +2,7 @@ import { Globe, ArrowDown, DoorOpen, Shuffle, Boxes, Waypoints, KeyRound, AlertT
 import type { LucideIcon } from 'lucide-react';
 import type { ComputePlatform } from '../constants/targetPlatform';
 import { platformMeta } from '../constants/targetPlatform';
+import type { InfrastructureConfig } from '../types';
 
 import cloudfrontIcon from '../assets/aws-icons/CloudFront.svg';
 import albIcon from '../assets/aws-icons/ALB.svg';
@@ -91,6 +92,12 @@ export interface ArchitectureDiagramProps {
   targetArchitecture?: Record<string, string>;
   awsServicesRecommended?: string[];
   targetPlatform: ComputePlatform;
+  // The persisted, authoritative InfrastructureConfig this diagram must
+  // render (see InfrastructureConfigService on the backend) - CloudFront/
+  // WAF/Route 53 visibility below is driven by this, not by the AI
+  // assessment's free-text targetArchitecture, so removing e.g. CloudFront
+  // in the Infrastructure Configuration editor actually removes it here too.
+  infrastructureConfig?: InfrastructureConfig;
 }
 
 // Shared between the Target Architecture page and the Reports PDF export
@@ -100,7 +107,7 @@ export interface ArchitectureDiagramProps {
 // (constants/targetPlatform.ts) rather than being hardcoded to ECS, which is
 // what previously leaked "ECS Fargate" into every diagram regardless of the
 // project's actual selected platform.
-export default function ArchitectureDiagram({ targetArchitecture, awsServicesRecommended, targetPlatform }: ArchitectureDiagramProps) {
+export default function ArchitectureDiagram({ targetArchitecture, awsServicesRecommended, targetPlatform, infrastructureConfig }: ArchitectureDiagramProps) {
   const ta = targetArchitecture || {};
   const platform = platformMeta(targetPlatform);
   // Matches the default in TerraformService (aws.region, default ap-south-1) unless
@@ -111,8 +118,21 @@ export default function ArchitectureDiagram({ targetArchitecture, awsServicesRec
 
   const additionalServices = (awsServicesRecommended || [])
     .filter((key) => ADDITIONAL_SERVICE_META[key]);
-  const hasWaf = additionalServices.includes('WAF');
+  // WAF: shown if the AI recommended it OR the user explicitly enabled it -
+  // union, matching TerraformService's own "recommended services are
+  // additive" gating, so a user-enabled WAF is never hidden just because
+  // the assessment didn't happen to flag it.
+  const hasWaf = additionalServices.includes('WAF') || infrastructureConfig?.wafEnabled === true;
   const otherAdditionalServices = additionalServices.filter((key) => key !== 'WAF');
+  // CloudFront defaults to true (see InfrastructureConfig.defaultsFor on the
+  // backend - it's actually provisioned by TerraformService by default), so
+  // an absent config still shows it; only an explicit false hides it.
+  const hasCloudfront = infrastructureConfig?.cloudfrontEnabled !== false;
+  // Route 53 defaults to false - unlike CloudFront/WAF, no terraform-modules/route53
+  // exists at all, so it was never actually backed by generated Terraform.
+  // Only show it once a user explicitly turns it on, rather than always
+  // claiming a DNS layer that isn't really provisioned.
+  const hasRoute53 = infrastructureConfig?.route53Enabled === true;
 
   // The platform-derived label/sublabel pair is always authoritative here -
   // never overridden by ta.compute (the AI assessment's free-text
@@ -157,10 +177,18 @@ export default function ArchitectureDiagram({ targetArchitecture, awsServicesRec
         <div className="flex flex-col items-center gap-3 min-w-[820px]">
           <NodeBadge node={{ icon: Globe, label: 'Users', bg: 'bg-gray-500' }} />
           <Arrow />
-          <NodeBadge node={{ icon: Globe, bg: 'bg-indigo-500', label: 'Route 53', sublabel: 'DNS' }} />
-          <Arrow />
-          <NodeBadge node={{ img: cloudfrontIcon, label: 'CloudFront', sublabel: ta.cdn || 'Global edge CDN' }} />
-          <Arrow />
+          {hasRoute53 && (
+            <>
+              <NodeBadge node={{ icon: Globe, bg: 'bg-indigo-500', label: 'Route 53', sublabel: 'DNS' }} />
+              <Arrow />
+            </>
+          )}
+          {hasCloudfront && (
+            <>
+              <NodeBadge node={{ img: cloudfrontIcon, label: 'CloudFront', sublabel: ta.cdn || 'Global edge CDN' }} />
+              <Arrow />
+            </>
+          )}
           {hasWaf && (
             <>
               <NodeBadge node={ADDITIONAL_SERVICE_META.WAF} />

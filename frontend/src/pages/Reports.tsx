@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { reportApi } from '../services/api';
+import { infrastructureConfigApi, reportApi } from '../services/api';
 import { FileText, Download, Loader2 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -33,11 +33,20 @@ export default function Reports() {
     enabled: !!id && id !== 'latest',
   });
 
+  // Same query key CostEstimation.tsx/the Dashboard use (no overrides - all
+  // three read the project's persisted InfrastructureConfig) so the Report
+  // never shows different cost numbers than what the user actually configured.
   const { data: costResp } = useQuery({
-    queryKey: ['cost-estimation', id, 'report'],
-    queryFn: () => reportApi.getCostEstimation(id!, { environment: 'prod' }),
+    queryKey: ['cost-estimation', id],
+    queryFn: () => reportApi.getCostEstimation(id!),
     enabled: !!id && id !== 'latest',
     retry: false,
+  });
+
+  const { data: configResp } = useQuery({
+    queryKey: ['infrastructure-config', id],
+    queryFn: () => infrastructureConfigApi.get(id!),
+    enabled: !!id && id !== 'latest',
   });
 
   const report = data?.data;
@@ -771,6 +780,7 @@ export default function Reports() {
               targetArchitecture={report.assessment.targetArchitecture}
               awsServicesRecommended={report.assessment.detailedFindings?.awsServicesRecommended}
               targetPlatform={report.project?.targetPlatform || 'ECS_FARGATE'}
+              infrastructureConfig={configResp?.data}
             />
           </div>
         </div>

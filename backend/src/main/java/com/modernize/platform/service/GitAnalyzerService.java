@@ -41,6 +41,7 @@ public class GitAnalyzerService {
     private final AnalysisResultRepository analysisResultRepository;
     private final ObjectMapper objectMapper;
     private final CredentialEncryptionService credentialEncryptionService;
+    private final RepositoryComplexityAnalyzer repositoryComplexityAnalyzer;
 
     @Value("${app.workspace.base-path:./workspaces}")
     private String workspacePath;
@@ -470,6 +471,15 @@ public class GitAnalyzerService {
                 mavenDependencies.size() + npmDependencies.size());
         repositoryInventory.put("dependencyRiskScore", dependencyRiskScore);
 
+        // Deterministic 0-100 Repository Complexity Score - a second,
+        // dedicated walk of the tree (see RepositoryComplexityAnalyzer for
+        // why). Reuses dependencyRiskScore just computed above as this
+        // score's coupling component, so the two don't compute a second,
+        // possibly-inconsistent notion of dependency risk.
+        com.modernize.platform.dto.RepositoryComplexityResult complexityResult =
+                repositoryComplexityAnalyzer.analyze(repoPath, dependencyRiskScore);
+        repositoryInventory.put("complexityAnalysis", complexityResult);
+
         architecturePattern.put("repositoryInventory", repositoryInventory);
 
         // Sort language breakdown by lines (descending)
@@ -500,6 +510,7 @@ public class GitAnalyzerService {
                 .dependencies(dependencies)
                 .frameworksDetected(frameworksDetected)
                 .complexityScore(complexityScore[0])
+                .repositoryComplexityScore(complexityResult.repositoryComplexityScore())
                 .databaseType(databaseType[0])
                 .hasTests(hasTests[0])
                 .apiEndpoints(apiEndpoints.isEmpty() ? null : apiEndpoints)

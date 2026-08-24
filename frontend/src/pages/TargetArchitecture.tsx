@@ -1,6 +1,6 @@
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { assessmentApi, projectApi } from '../services/api';
+import { assessmentApi, infrastructureConfigApi, projectApi } from '../services/api';
 import { Loader2, Network } from 'lucide-react';
 import ArchitectureDiagram from '../components/ArchitectureDiagram';
 import { platformMeta } from '../constants/targetPlatform';
@@ -23,6 +23,12 @@ export default function TargetArchitecture() {
   });
   const project = projectData?.data as Project | undefined;
   const platform = platformMeta(project?.targetPlatform);
+
+  const { data: configData } = useQuery({
+    queryKey: ['infrastructure-config', id],
+    queryFn: () => infrastructureConfigApi.get(id!),
+    enabled: !!id && id !== 'latest',
+  });
 
   const assessment = data?.data;
 
@@ -78,6 +84,7 @@ export default function TargetArchitecture() {
         targetArchitecture={assessment.targetArchitecture}
         awsServicesRecommended={assessment.detailedFindings?.awsServicesRecommended}
         targetPlatform={project?.targetPlatform || 'ECS_FARGATE'}
+        infrastructureConfig={configData?.data}
       />
     </div>
   );
