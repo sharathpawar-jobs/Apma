@@ -1,4 +1,4 @@
-FROM amazoncorretto:21-alpine AS builder
+FROM amazoncorretto:27-alpine AS builder
 
 WORKDIR /app
 COPY pom.xml .
@@ -10,7 +10,7 @@ RUN ./mvnw dependency:go-offline -B
 COPY src ./src
 RUN ./mvnw package -DskipTests -B
 
-FROM amazoncorretto:21-alpine
+FROM amazoncorretto:27-alpine
 
 RUN apk add --no-cache git
 
